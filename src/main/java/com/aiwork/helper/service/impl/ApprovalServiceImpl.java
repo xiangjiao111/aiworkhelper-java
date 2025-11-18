@@ -270,12 +270,19 @@ public class ApprovalServiceImpl implements ApprovalService {
         int pageSize = request.getCount() != null ? request.getCount() : 10;
         Pageable pageable = PageRequest.of(page, pageSize, Sort.by(Sort.Direction.DESC, "createAt"));
 
-        // 查询审批列表
+        // 根据操作类型查询审批列表
         Page<Approval> approvalPage;
-        if (request.getType() != null) {
-            approvalPage = approvalRepository.findByParticipationContainingAndType(
-                    currentUserId, request.getType(), pageable);
+        ApprovalOptionType optionType = ApprovalOptionType.fromValue(request.getType());
+
+        if (optionType == ApprovalOptionType.SUBMIT) {
+            // 我提交的：查询申请人是当前用户的记录
+            approvalPage = approvalRepository.findByUserId(currentUserId, pageable);
+        } else if (optionType == ApprovalOptionType.AUDIT) {
+            // 待我审批的：查询当前审批人是当前用户且状态为处理中的记录
+            approvalPage = approvalRepository.findByApprovalIdAndStatus(
+                    currentUserId, ApprovalStatus.PROCESSED.getValue(), pageable);
         } else {
+            // 默认查询与我相关的所有审批
             approvalPage = approvalRepository.findByParticipationContaining(currentUserId, pageable);
         }
 
@@ -381,23 +388,50 @@ public class ApprovalServiceImpl implements ApprovalService {
      * 构建审批流程：根据部门层级确定审批人
      */
     private void buildApprovalProcess(Approval approval, String userId) {
-        // 获取申请人所在部门
+        // 获取申请人所有关联的部门
         List<DepartmentUser> depUsers = departmentUserRepository.findByUserId(userId);
         if (depUsers == null || depUsers.isEmpty()) {
             throw new BusinessException("用户未分配部门");
         }
-        DepartmentUser depUser = depUsers.get(0);
 
-        Department department = departmentRepository.findById(depUser.getDepId())
-                .orElseThrow(() -> new BusinessException("部门不存在"));
+        // 获取所有这些部门的ID
+        List<String> userDepIds = depUsers.stream()
+                .map(DepartmentUser::getDepId)
+                .collect(Collectors.toList());
+
+        // 查询所有这些部门的详细信息
+        List<Department> userDeps = departmentRepository.findByIdIn(userDepIds);
+        if (userDeps == null || userDeps.isEmpty()) {
+            throw new BusinessException("用户关联的部门不存在");
+        }
+
+        // 找出层级最深的部门（ParentPath最长的，即用户实际直接所属的部门）
+        Department department = null;
+        int maxPathLen = -1;
+        for (Department d : userDeps) {
+            int pathLen = d.getParentPath() != null ? d.getParentPath().length() : 0;
+            if (pathLen > maxPathLen) {
+                maxPathLen = pathLen;
+                department = d;
+            }
+        }
+
+        if (department == null) {
+            throw new BusinessException("未找到用户所属部门");
+        }
+
+        log.info("用户 {} 所属部门: {}, ParentPath: {}", userId, department.getName(), department.getParentPath());
 
         // 解析父级路径
         List<String> parentIds = parseParentPath(department.getParentPath());
+        log.info("解析的父级部门ID列表: {}", parentIds);
 
         // 查询所有父级部门
         List<Department> parentDepartments = departmentRepository.findByIdIn(parentIds);
         Map<String, Department> depMap = parentDepartments.stream()
                 .collect(Collectors.toMap(Department::getId, d -> d));
+
+        log.info("查询到的父级部门: {}", depMap.keySet());
 
         List<Approver> approvers = new ArrayList<>();
         List<String> participations = new ArrayList<>();
@@ -407,22 +441,28 @@ public class ApprovalServiceImpl implements ApprovalService {
         firstApprover.setUserId(department.getLeaderId());
         firstApprover.setStatus(ApprovalStatus.PROCESSED.getValue());
         approvers.add(firstApprover);
+        log.info("添加第一级审批人（直属部门负责人）: {}", department.getLeaderId());
 
         participations.add(department.getLeaderId());
         participations.add(userId);
 
         // 按部门层级从下到上添加审批人
         for (int i = parentIds.size() - 1; i > 0; i--) {
-            Department parentDep = depMap.get(parentIds.get(i));
+            String parentId = parentIds.get(i);
+            Department parentDep = depMap.get(parentId);
+            log.info("检查父级部门 index={}, id={}, found={}", i, parentId, parentDep != null);
             if (parentDep != null) {
                 Approver approver = new Approver();
                 approver.setUserId(parentDep.getLeaderId());
                 approver.setStatus(ApprovalStatus.NOT_STARTED.getValue());
                 approvers.add(approver);
+                log.info("添加上级审批人: 部门={}, 领导={}", parentDep.getName(), parentDep.getLeaderId());
 
                 participations.add(parentDep.getLeaderId());
             }
         }
+
+        log.info("最终审批人列表数量: {}, 参与人数量: {}", approvers.size(), participations.size());
 
         approval.setApprovers(approvers);
         approval.setParticipation(participations);
@@ -432,13 +472,13 @@ public class ApprovalServiceImpl implements ApprovalService {
 
     /**
      * 解析父级路径
-     * 例如: "root,dep1,dep2" -> ["root", "dep1", "dep2"]
+     * 例如: ":root:dep1:dep2:" -> ["root", "dep1", "dep2"]
      */
     private List<String> parseParentPath(String parentPath) {
         if (parentPath == null || parentPath.isEmpty()) {
             return new ArrayList<>();
         }
-        return Arrays.stream(parentPath.split(","))
+        return Arrays.stream(parentPath.split(":"))
                 .filter(s -> !s.isEmpty())
                 .collect(Collectors.toList());
     }

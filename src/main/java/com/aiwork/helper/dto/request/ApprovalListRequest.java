@@ -21,7 +21,8 @@ public class ApprovalListRequest {
     private String userId;
 
     /**
-     * 审批类型
+     * 操作类型 (1=我提交的, 2=待我审批的)
+     * 对应Go版本: ApprovalOptionType
      */
     private Integer type;
 
