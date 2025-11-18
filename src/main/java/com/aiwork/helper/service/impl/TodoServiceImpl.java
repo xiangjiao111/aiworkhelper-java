@@ -373,6 +373,7 @@ public class TodoServiceImpl implements TodoService {
                     .title(todo.getTitle())
                     .deadlineAt(todo.getDeadlineAt())
                     .desc(todo.getDesc())
+                    .status(todoStatus)        // 添加 status 字段，与 Go 版本保持一致
                     .todoStatus(todoStatus)
                     .executeIds(executeNames)
                     .createAt(todo.getCreateAt())

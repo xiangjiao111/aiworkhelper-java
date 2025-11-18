@@ -217,13 +217,111 @@ public class DepartmentServiceImpl implements DepartmentService {
             return;
         }
 
-        // 检查是否只���负责人
+        // 检查是否只有负责人
         if (depUsers.size() > 1 ||
                 !depUsers.get(0).getUserId().equals(department.getLeaderId())) {
             throw new BusinessException("该部门下还存在用户，不能删除该部门");
         }
 
-        // 只有负责人，可以删除
+        // 只有负责人的情况下，删除部门前需要：
+        // 1. 智能删除负���人（会检查是否在其他部门）
+        // 2. 然后删除部门本身
+
+        String leaderId = department.getLeaderId();
+
+        // 删除负责人在当前部门的关联
+        for (DepartmentUser du : depUsers) {
+            if (du.getUserId().equals(leaderId)) {
+                departmentUserRepository.deleteById(du.getId());
+                break;
+            }
+        }
+
+        // 如果有父部门，智能地从父部门删除该负责人
+        // 关键：只有当负责人不在该父部门管辖的任何其他部门中时，才从父部门删除
+        if (department.getParentPath() != null && !department.getParentPath().isEmpty()) {
+            List<String> parentIds = parseParentPath(department.getParentPath());
+
+            // 查询该负责人在所有部门中的关联
+            List<DepartmentUser> allUserDeps = departmentUserRepository.findAll();
+
+            // 获取该负责人当前所在的所有部门ID（排除刚删除的部门）
+            Set<String> leaderDepIds = new HashSet<>();
+            for (DepartmentUser ud : allUserDeps) {
+                if (ud.getUserId().equals(leaderId) && !ud.getDepId().equals(id)) {
+                    leaderDepIds.add(ud.getDepId());
+                }
+            }
+
+            // 如果负责人已经不在任何部门了，直接从所有父部门删除
+            if (leaderDepIds.isEmpty()) {
+                for (String parentId : parentIds) {
+                    List<DepartmentUser> parentDepUsers = departmentUserRepository.findByDepId(parentId);
+                    for (DepartmentUser pdu : parentDepUsers) {
+                        if (pdu.getUserId().equals(leaderId)) {
+                            departmentUserRepository.deleteById(pdu.getId());
+                            break;
+                        }
+                    }
+                }
+            } else {
+                // 获取所有部门信息
+                List<Department> allDeps = departmentRepository.findAll();
+
+                // 构建部门ID到部门的映射
+                Map<String, Department> depMap = allDeps.stream()
+                        .collect(Collectors.toMap(Department::getId, d -> d));
+
+                // 关键修复：反转parentIds顺序，从近到远逐级处理
+                // parseParentPath返回的是从远到近的顺序，需要反转
+                Collections.reverse(parentIds);
+
+                for (String parentId : parentIds) {
+                    // 检查负责人是否还在该父部门管辖的其他部门中
+                    // 关键：排除当前要检查的父部门自己
+                    boolean stillUnderThisParent = false;
+
+                    for (String leaderDepId : leaderDepIds) {
+                        // 跳过当前检查的父部门自己
+                        if (leaderDepId.equals(parentId)) {
+                            continue;
+                        }
+
+                        Department leaderDep = depMap.get(leaderDepId);
+                        if (leaderDep == null) {
+                            continue;
+                        }
+
+                        // 检查这个负责人所在的部门是否在当前父部门的管辖下
+                        // 方法1：检查ParentPath是否包含parentId
+                        if (leaderDep.getParentPath() != null && leaderDep.getParentPath().contains(parentId)) {
+                            stillUnderThisParent = true;
+                            break;
+                        }
+                        // 方法2：检查ParentId是否等于parentId
+                        if (parentId.equals(leaderDep.getParentId())) {
+                            stillUnderThisParent = true;
+                            break;
+                        }
+                    }
+
+                    // 只有当负责人不在该父部门管辖的任何部门中时，才从父部门删除
+                    if (!stillUnderThisParent) {
+                        List<DepartmentUser> parentDepUsers = departmentUserRepository.findByDepId(parentId);
+                        for (DepartmentUser pdu : parentDepUsers) {
+                            if (pdu.getUserId().equals(leaderId)) {
+                                departmentUserRepository.deleteById(pdu.getId());
+                                // 删除成功后，从leaderDepIds中移除这个父部门
+                                leaderDepIds.remove(parentId);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 最后删除部门本身
         departmentRepository.deleteById(id);
         log.info("delete department success, id: {}", id);
     }
@@ -234,29 +332,61 @@ public class DepartmentServiceImpl implements DepartmentService {
         Department department = departmentRepository.findById(request.getDepId())
                 .orElseThrow(() -> new BusinessException("部门不存在"));
 
-        // 先删除该部门的所有用户关联
-        departmentUserRepository.deleteByDepId(request.getDepId());
+        // 1. 获取当前部门的所有用户
+        List<DepartmentUser> currentDepUsers = departmentUserRepository.findByDepId(request.getDepId());
 
-        // 批量插入新的用户关联
-        if (request.getUserIds() != null && !request.getUserIds().isEmpty()) {
-            List<DepartmentUser> depUsers = request.getUserIds().stream()
-                    .map(userId -> {
-                        DepartmentUser depUser = new DepartmentUser();
-                        depUser.setDepId(request.getDepId());
-                        depUser.setUserId(userId);
-                        return depUser;
-                    })
-                    .collect(Collectors.toList());
+        // 将当前用户ID转为set方便查找
+        Set<String> currentUserSet = currentDepUsers.stream()
+                .map(DepartmentUser::getUserId)
+                .collect(Collectors.toSet());
 
-            departmentUserRepository.saveAll(depUsers);
+        // 将新用户ID转为set方便查找
+        Set<String> newUserSet = new HashSet<>(request.getUserIds() != null ? request.getUserIds() : new ArrayList<>());
+
+        // 2. 找出需要���除的用户(在当前列表中但不在新列表中)
+        for (DepartmentUser du : currentDepUsers) {
+            if (!newUserSet.contains(du.getUserId())) {
+                // 不能删除部门负责人
+                if (du.getUserId().equals(department.getLeaderId())) {
+                    continue;
+                }
+                // 使用级联删除方法
+                try {
+                    removeDepartmentUser(RemoveDepartmentUserRequest.builder()
+                            .depId(request.getDepId())
+                            .userId(du.getUserId())
+                            .build());
+                } catch (Exception e) {
+                    // 记录错误但继续处理
+                    log.warn("Failed to remove user {} from department {}: {}",
+                            du.getUserId(), request.getDepId(), e.getMessage());
+                }
+            }
         }
 
-        // 更新部门的count字段
-        department.setCount((long) request.getUserIds().size());
-        departmentRepository.save(department);
+        // 3. 找出需要添加的用户(在新列表中但不在当前列表中)
+        for (String userId : newUserSet) {
+            if (!currentUserSet.contains(userId)) {
+                // 使用级联添加方法
+                try {
+                    addDepartmentUser(AddDepartmentUserRequest.builder()
+                            .depId(request.getDepId())
+                            .userId(userId)
+                            .build());
+                } catch (Exception e) {
+                    // 如果是"已在部门中"的错误,忽略并继续
+                    if (e.getMessage() != null && e.getMessage().contains("已在此部门中")) {
+                        continue;
+                    }
+                    // 其他错误也继续处理
+                    log.warn("Failed to add user {} to department {}: {}",
+                            userId, request.getDepId(), e.getMessage());
+                }
+            }
+        }
 
         log.info("set department users success, depId: {}, userCount: {}",
-                request.getDepId(), request.getUserIds().size());
+                request.getDepId(), newUserSet.size());
     }
 
     @Override
@@ -335,17 +465,86 @@ public class DepartmentServiceImpl implements DepartmentService {
         // 1. 删除用户与当前部门的关联
         departmentUserRepository.deleteById(targetDepUser.getId());
 
-        // 2. 如果有上级部门，将用户也从所有上级部门中删除
+        // 2. 如果有上级部门，需要智能地从上级部门删除该用户
+        // 关键：只有当用户不在该父部门管辖的任何其他部门中时，才从父部门删除
         if (department.getParentPath() != null && !department.getParentPath().isEmpty()) {
+            // 解析父路径获取所有上级部门ID
             List<String> parentIds = parseParentPath(department.getParentPath());
 
-            for (String parentId : parentIds) {
-                // 查找该用户在上级部门的关联记录
-                List<DepartmentUser> parentDepUsers = departmentUserRepository.findByDepId(parentId);
-                for (DepartmentUser pdu : parentDepUsers) {
-                    if (pdu.getUserId().equals(request.getUserId())) {
-                        departmentUserRepository.deleteById(pdu.getId());
-                        break;
+            // 查询该用户在所有部门中的关联（用于判断用户还在哪些部门）
+            List<DepartmentUser> allUserDeps = departmentUserRepository.findAll();
+
+            // 获取该用户当前所在的所有部门ID（排除刚删除的部门）
+            Set<String> userDepIds = new HashSet<>();
+            for (DepartmentUser ud : allUserDeps) {
+                if (ud.getUserId().equals(request.getUserId()) && !ud.getDepId().equals(request.getDepId())) {
+                    userDepIds.add(ud.getDepId());
+                }
+            }
+
+            // 如果用户已经不在任何部门了，直接从所有父部门删除
+            if (userDepIds.isEmpty()) {
+                for (String parentId : parentIds) {
+                    List<DepartmentUser> parentDepUsers = departmentUserRepository.findByDepId(parentId);
+                    for (DepartmentUser pdu : parentDepUsers) {
+                        if (pdu.getUserId().equals(request.getUserId())) {
+                            departmentUserRepository.deleteById(pdu.getId());
+                            break;
+                        }
+                    }
+                }
+            } else {
+                // 获取所有部门信息（用于检查部门的ParentPath）
+                List<Department> allDeps = departmentRepository.findAll();
+
+                // 构建部门ID到部门的映射
+                Map<String, Department> depMap = allDeps.stream()
+                        .collect(Collectors.toMap(Department::getId, d -> d));
+
+                // 关键修复：反转parentIds顺序，从近到远逐级处理
+                // parseParentPath返回的是从远到近的顺序，需要反转
+                Collections.reverse(parentIds);
+
+                for (String parentId : parentIds) {
+                    // 检查用户是否还在该父部门管辖的其他部门中
+                    // 关键：排除当前���检查的父部门自己
+                    boolean stillUnderThisParent = false;
+
+                    for (String userDepId : userDepIds) {
+                        // 跳过当前检查的父部门自己
+                        if (userDepId.equals(parentId)) {
+                            continue;
+                        }
+
+                        Department userDep = depMap.get(userDepId);
+                        if (userDep == null) {
+                            continue;
+                        }
+
+                        // 检查这个用户所在的部门是否在当前父部门的管辖下
+                        // 方法1：检查ParentPath是否包含parentId
+                        if (userDep.getParentPath() != null && userDep.getParentPath().contains(parentId)) {
+                            stillUnderThisParent = true;
+                            break;
+                        }
+                        // 方法2：检查ParentId是否等于parentId
+                        if (parentId.equals(userDep.getParentId())) {
+                            stillUnderThisParent = true;
+                            break;
+                        }
+                    }
+
+                    // 只有当用户不在该父部门管辖的任何部门中时，才从父部门删除
+                    if (!stillUnderThisParent) {
+                        List<DepartmentUser> parentDepUsers = departmentUserRepository.findByDepId(parentId);
+                        for (DepartmentUser pdu : parentDepUsers) {
+                            if (pdu.getUserId().equals(request.getUserId())) {
+                                departmentUserRepository.deleteById(pdu.getId());
+                                // 删除成功后，从userDepIds中移除这个父部门
+                                userDepIds.remove(parentId);
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -437,9 +636,9 @@ public class DepartmentServiceImpl implements DepartmentService {
      */
     private String buildParentPath(String parentPath, String id) {
         if (parentPath == null || parentPath.isEmpty()) {
-            return id;
+            return ":" + id;
         }
-        return parentPath + "," + id;
+        return parentPath + ":" + id;
     }
 
     /**
@@ -449,7 +648,10 @@ public class DepartmentServiceImpl implements DepartmentService {
         if (parentPath == null || parentPath.isEmpty()) {
             return new ArrayList<>();
         }
-        return Arrays.stream(parentPath.split(","))
+        String[] parts = parentPath.split(":");
+        // 跳过第一个空元素（类似Go版本的res[1:]）
+        return Arrays.stream(parts)
+                .skip(1)
                 .filter(s -> !s.isEmpty())
                 .collect(Collectors.toList());
     }
