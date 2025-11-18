@@ -65,11 +65,17 @@ public class ChatWebSocketHandler implements WebSocketHandler {
         }
 
         try {
-            // 解���客户端发送的JSON消息
-            ChatMessage wsMessage = objectMapper.readValue(
-                    ((TextMessage) message).getPayload(),
-                    ChatMessage.class
-            );
+            // 获取原始payload
+            String payload = ((TextMessage) message).getPayload();
+
+            // 如果是空消息或心跳包，直接忽略（不打印警告）
+            if (payload == null || payload.trim().isEmpty() || "{}".equals(payload.trim())) {
+                log.debug("收到空消息或心跳包，已忽略: userId={}", userId);
+                return;
+            }
+
+            // 解析客户端发送的JSON消息
+            ChatMessage wsMessage = objectMapper.readValue(payload, ChatMessage.class);
 
             // 设置发送者ID（从Token中获取，防止伪造）
             wsMessage.setSendId(userId);
@@ -79,7 +85,8 @@ public class ChatWebSocketHandler implements WebSocketHandler {
 
             // 根据聊天类型分发消息处理
             if (wsMessage.getChatType() == null) {
-                log.warn("消息缺少chatType字段");
+                // 降低日志级别为debug，因为这可能是前端的心跳包或其他非聊天消息
+                log.debug("收到非聊天消息（chatType为null），原始消息: {}", payload);
                 return;
             }
 
@@ -225,6 +232,9 @@ public class ChatWebSocketHandler implements WebSocketHandler {
     /**
      * 处理群聊消息
      * 对应Go: groupChat方法
+     *
+     * 注意：群聊消息只保存和广播，不自动调用AI
+     * AI处理需要在用户@AI助手时单独触发（通过HTTP API）
      */
     private void handleGroupChat(ChatMessage message) {
         // 保存群聊消息到数据库
@@ -235,38 +245,9 @@ public class ChatWebSocketHandler implements WebSocketHandler {
         }
 
         // 广播用户消息给所有在线用户（包括发送者本人）
+        // 对应Go版本: s.sendByUids(ctx, req)
         sendByUserIds(message);
         log.info("群聊消息已广播: from={}, content={}", message.getSendId(), message.getContent());
-
-        // 调用AI处理群聊消息并广播AI响应
-        try {
-            String aiResponse = chatService.handleAIChat(
-                    message.getSendId(),
-                    message.getContent(),
-                    message.getConversationId()
-            );
-
-            // 构建AI响应消息
-            ChatMessage aiMessage = ChatMessage.builder()
-                    .conversationId(message.getConversationId())
-                    .sendId("AI")  // AI作为发送者
-                    .chatType(ChatType.GROUP.getValue())  // 群聊类型
-                    .content(aiResponse)
-                    .contentType(1)  // 文字类型
-                    .build();
-
-            // 保存AI响应到数据库
-            chatService.saveGroupChat(aiMessage);
-
-            // 广播AI响应给所有在线用户
-            sendByUserIds(aiMessage);
-            log.info("AI响应已广播: conversationId={}, responseLength={}",
-                    message.getConversationId(), aiResponse.length());
-
-        } catch (Exception e) {
-            log.error("AI处理群聊消息失败: from={}, conversationId={}",
-                    message.getSendId(), message.getConversationId(), e);
-        }
     }
 
     /**

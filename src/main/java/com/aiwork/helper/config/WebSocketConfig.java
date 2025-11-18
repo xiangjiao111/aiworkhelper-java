@@ -11,6 +11,9 @@ import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
 /**
  * WebSocket配置类
  * 对应Go版本: internal/handler/ws/ws.go NewWs()和Run()
+ *
+ * 注意：在Spring Boot中，WebSocket运行在主应用端口上（8888）
+ * 如果需要在9000端口访问WebSocket，请配置反向代理或修改server.port为9000
  */
 @Configuration
 @EnableWebSocket
