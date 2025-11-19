@@ -4,6 +4,7 @@ import com.aiwork.helper.entity.embedded.Approver;
 import com.aiwork.helper.entity.embedded.GoOut;
 import com.aiwork.helper.entity.embedded.Leave;
 import com.aiwork.helper.entity.embedded.MakeCard;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -54,6 +55,7 @@ public class ApprovalResponse {
     /**
      * 摘要
      */
+    @JsonProperty("abstract")
     private String abstract_;
 
     /**

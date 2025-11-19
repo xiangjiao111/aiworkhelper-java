@@ -320,11 +320,18 @@ public class ApprovalServiceImpl implements ApprovalService {
         String abstract_ = "";
         ApprovalType approvalType = ApprovalType.fromValue(request.getType());
 
+        log.info("processApprovalContent: type={}, approvalType={}, leave={}",
+                request.getType(), approvalType, request.getLeave() != null);
+
         switch (approvalType) {
             case LEAVE:
                 // 请假审批
                 if (request.getLeave() != null) {
                     Leave leave = request.getLeave();
+                    log.info("Leave data: type={}, startTime={}, endTime={}, reason={}, timeType={}",
+                            leave.getType(), leave.getStartTime(), leave.getEndTime(),
+                            leave.getReason(), leave.getTimeType());
+
                     // 计算时长
                     float duration;
                     if (leave.getTimeType() != null &&
@@ -341,7 +348,10 @@ public class ApprovalServiceImpl implements ApprovalService {
                             leaveTypeName,
                             formatTimestamp(leave.getStartTime()),
                             formatTimestamp(leave.getEndTime()));
+                    log.info("Generated abstract: {}", abstract_);
                     approval.setReason(leave.getReason());
+                } else {
+                    log.warn("Leave data is null for LEAVE approval type!");
                 }
                 break;
 
@@ -487,10 +497,10 @@ public class ApprovalServiceImpl implements ApprovalService {
      * 格式化时间戳为字符串
      */
     private String formatTimestamp(Long timestamp) {
-        if (timestamp == null) {
-            return "";
+        if (timestamp == null || timestamp == 0) {
+            return "未设置";
         }
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm");
         return sdf.format(new Date(timestamp * 1000));
     }
 

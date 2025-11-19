@@ -3,6 +3,7 @@ package com.aiwork.helper.dto.response;
 import com.aiwork.helper.entity.embedded.GoOut;
 import com.aiwork.helper.entity.embedded.Leave;
 import com.aiwork.helper.entity.embedded.MakeCard;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -46,6 +47,7 @@ public class ApprovalListItemResponse {
     /**
      * 摘要
      */
+    @JsonProperty("abstract")
     private String abstract_;
 
     /**

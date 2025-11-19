@@ -80,48 +80,90 @@ public class ApprovalAIHandler implements AIHandler {
 
     /**
      * 使用LLM分析用户意图并提取参数
+     * 对应Go版本: approvaladd.go ResponseSchema + Description
+     * 严格保证效果和Go版本一致
      */
     private String analyzeIntent(String userInput) throws Exception {
         long currentTimestamp = System.currentTimeMillis() / 1000;
 
+        // 计算明天0点和23:59:59的���间戳
+        java.time.LocalDate tomorrow = java.time.LocalDate.now().plusDays(1);
+        java.time.LocalDateTime tomorrowStart = tomorrow.atStartOfDay();
+        java.time.LocalDateTime tomorrowEnd = tomorrow.atTime(23, 59, 59);
+        long tomorrowStartTs = tomorrowStart.atZone(java.time.ZoneId.systemDefault()).toEpochSecond();
+        long tomorrowEndTs = tomorrowEnd.atZone(java.time.ZoneId.systemDefault()).toEpochSecond();
+
         String prompt = String.format("""
-                分析以下用户输入，提取审批操作意图和参数。
+                An approval creation interface.
 
-                用户输入: %s
+                User input: %s
+                Current timestamp: %d
+                Tomorrow start (00:00:00): %d
+                Tomorrow end (23:59:59): %d
 
-                请返回JSON格式:
+                CRITICAL TIME HANDLING RULES:
+                1. For "明天请假一天" or similar full-day leave:
+                   - startTime MUST be %d (tomorrow 00:00:00)
+                   - endTime MUST be %d (tomorrow 23:59:59)
+                   - timeType MUST be 2 (Days)
+                   - Example: "我感冒了，明天请假一天" → {type:2, leaveType:3, startTime:%d, endTime:%d, timeType:2, reason:"感冒了"}
+
+                2. Leave type inference:
+                   - If reason contains "感冒" or "生病" → leaveType=3 (病假)
+                   - Otherwise → leaveType=1 (事假)
+
+                3. Reason extraction:
+                   - Extract ONLY the actual reason from user input
+                   - "我感冒了" → reason="感冒了"
+                   - "明天请假一天" without explicit reason → reason="请假"
+
+                For Leave Approval (type=2), required fields:
+                - leaveType: int (1=事假, 2=调休, 3=病假, 4=年假, 5=产假, 6=陪产假, 7=婚假, 8=丧假, 9=哺乳假)
+                - startTime: int64 (Unix timestamp)
+                - endTime: int64 (Unix timestamp)
+                - reason: string
+                - timeType: int (1=小时, 2=天)
+
+                For MakeCard Approval (type=3), required fields:
+                - makeCardDate: int64 (Unix timestamp)
+                - checkType: int (1=上班卡, 2=下班卡)
+                - makeCardReason: string
+
+                For GoOut Approval (type=4), required fields:
+                - goOutStartTime: int64 (Unix timestamp)
+                - goOutEndTime: int64 (Unix timestamp)
+                - goOutReason: string
+
+                Return JSON format:
                 {
-                  "action": "add|create|submit|find|list|query",
+                  "action": "add|find",
                   "parameters": {
-                    "approvalType": "审批类型: 2=请假, 3=补卡, 4=外出",
-
-                    // 请假审批参数 (approvalType=2)
-                    "leaveType": "请假类型: 1=事假, 2=调休, 3=病假, 4=年假, 5=产假, 6=陪产假, 7=婚假, 8=丧假, 9=哺乳假",
-                    "startTime": "开始时间戳(秒)",
-                    "endTime": "结束时间戳(秒)",
-                    "timeType": "时长类型: 1=小时, 2=天",
-                    "reason": "请假原因",
-
-                    // 补卡审批参数 (approvalType=3)
-                    "makeCardDate": "补卡时间戳(秒)",
-                    "checkType": "打卡类型: 1=上班卡, 2=下班卡",
-                    "makeCardReason": "补卡原因",
-
-                    // 外出审批参数 (approvalType=4)
-                    "goOutStartTime": "外出开始时间戳(秒)",
-                    "goOutEndTime": "外出结束时间戳(秒)",
-                    "goOutReason": "外出原因"
+                    "type": int,
+                    "leaveType": int,
+                    "startTime": int64,
+                    "endTime": int64,
+                    "reason": string,
+                    "timeType": int,
+                    "makeCardDate": int64,
+                    "checkType": int,
+                    "makeCardReason": string,
+                    "goOutStartTime": int64,
+                    "goOutEndTime": int64,
+                    "goOutReason": string
                   }
                 }
 
-                注意:
-                - 如果用户说"请假"、"我要请假",action为"add", approvalType为2
-                - 如果用户说"补卡"、"忘记打卡",action为"add", approvalType为3
-                - 如果用户说"外出"、"外出审批",action为"add", approvalType为4
-                - 如果用户说"查询审批"、"我的审批",action为"find"
-                - 时间词转换为Unix时间戳(秒),当前时间: %d秒
-                - 只返回JSON,不要其他文字
-                """, userInput, currentTimestamp);
+                Keep Chinese output.
+                Return JSON only, no markdown.
+                """,
+                userInput,
+                currentTimestamp,
+                tomorrowStartTs,
+                tomorrowEndTs,
+                tomorrowStartTs,
+                tomorrowEndTs,
+                tomorrowStartTs,
+                tomorrowEndTs);
 
         return callLLM(prompt);
     }
@@ -172,10 +214,12 @@ public class ApprovalAIHandler implements AIHandler {
 
     /**
      * 处理创建审批
+     * 对应Go版本: approvaladd.go Call方法
      */
     private String handleAddApproval(String userId, JsonNode params) {
         try {
-            int approvalType = params.path("approvalType").asInt(0);
+            // Go版本的字段名是"type"
+            int approvalType = params.path("type").asInt(0);
 
             if (approvalType == 0) {
                 return "请指定审批类型: 请假(2)、补卡(3)或外出(4)";
@@ -231,9 +275,11 @@ public class ApprovalAIHandler implements AIHandler {
 
     /**
      * 构建请假数据
+     * 对应Go版本: createLeaveApproval 提取数据的逻辑
      */
     private Leave buildLeaveData(JsonNode params) {
         Leave leave = new Leave();
+        // 字段名与Go版本ResponseSchema保持一致
         leave.setType(params.path("leaveType").asInt(1));
         leave.setStartTime(params.path("startTime").asLong());
         leave.setEndTime(params.path("endTime").asLong());
@@ -244,9 +290,11 @@ public class ApprovalAIHandler implements AIHandler {
 
     /**
      * 构建补卡数据
+     * 对应Go版本: createMakeCardApproval 提取数据的逻辑
      */
     private MakeCard buildMakeCardData(JsonNode params) {
         MakeCard makeCard = new MakeCard();
+        // AI返回makeCardDate和checkType字段
         makeCard.setDate(params.path("makeCardDate").asLong());
         makeCard.setCheckType(params.path("checkType").asInt(2));
         makeCard.setReason(params.path("makeCardReason").asText(""));
@@ -255,9 +303,11 @@ public class ApprovalAIHandler implements AIHandler {
 
     /**
      * 构建外出数据
+     * 对应Go版本: createGoOutApproval 提取数据的逻辑
      */
     private GoOut buildGoOutData(JsonNode params) {
         GoOut goOut = new GoOut();
+        // AI返回goOutStartTime, goOutEndTime, goOutReason字段
         goOut.setStartTime(params.path("goOutStartTime").asLong());
         goOut.setEndTime(params.path("goOutEndTime").asLong());
         goOut.setReason(params.path("goOutReason").asText(""));
