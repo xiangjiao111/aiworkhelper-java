@@ -23,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -254,5 +255,24 @@ public class UserServiceImpl implements UserService {
                 .createAt(user.getCreateAt())
                 .updateAt(user.getUpdateAt())
                 .build();
+    }
+
+    @Override
+    public String getUserIdByName(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            return null;
+        }
+
+        log.debug("根据用户名查询ID: name={}", name);
+
+        Optional<User> userOptional = userRepository.findByName(name.trim());
+        if (userOptional.isPresent()) {
+            User user = userOptional.get();
+            log.debug("找到用户: name={}, id={}", name, user.getId());
+            return user.getId();
+        }
+
+        log.debug("未找到用户: name={}", name);
+        return null;
     }
 }

@@ -84,34 +84,61 @@ public class TodoAIHandler implements AIHandler {
 
     /**
      * 使用LLM分析用户意图并提取参数
+     * 对应Go版本: time_parser工具 + ResponseSchema的组合
      */
     private String analyzeIntent(String userInput) throws Exception {
+        long currentTimestamp = System.currentTimeMillis() / 1000;
+
+        // 计算明天0点的时间戳（用于AI参考）
+        java.time.LocalDate tomorrow = java.time.LocalDate.now().plusDays(1);
+        java.time.LocalDateTime tomorrowMidnight = tomorrow.atStartOfDay();
+        long tomorrowMidnightTs = tomorrowMidnight.atZone(java.time.ZoneId.systemDefault()).toEpochSecond();
+
         String prompt = String.format("""
-                分析以下用户输入，提取待办操作意图和参数。
+                Analyze user input to extract todo operation and parameters.
 
-                用户输入: %s
+                User input: %s
+                Current Unix timestamp (seconds): %d
+                Tomorrow midnight (00:00): %d
 
-                请返回JSON格式，包含以下字段:
+                Return JSON with:
                 {
                   "action": "add|find|list|query|update|delete",
                   "parameters": {
-                    "title": "待办标题(仅add/update需要)",
-                    "desc": "待办描述(可��)",
-                    "deadlineAt": "截止时间戳秒(可选,如'明天'转换为对应时间戳)",
-                    "executeIds": ["执行人ID列表(可选)"],
-                    "id": "待办ID(update/delete需要)",
-                    "startTime": "查询开始时间戳(find/list可选)",
-                    "endTime": "查询结束时间戳(find/list可选)"
+                    "title": "todo title",
+                    "desc": "description",
+                    "deadlineAt": MUST_BE_PURE_NUMBER,
+                    "executeIds": ["user IDs"],
+                    "startTime": number,
+                    "endTime": number
                   }
                 }
 
-                注意:
-                - 如果用户说"创建"、"新建"、"添加"待办,action为"add"
-                - 如果用户说"查询"、"查找"、"我的待办"、"有哪些待办",action为"find"或"list"
-                - 如果涉及时间词(如"明天"、"下周"),将其转换为Unix时间戳(秒)
-                - 当前时间戳: %d秒
-                - 只返回JSON,不要其他说明文字
-                """, userInput, System.currentTimeMillis() / 1000);
+                CRITICAL deadlineAt calculation rules (from Go timeparser.go):
+                - MUST be a pure integer Unix timestamp in seconds
+                - NEVER use expressions like: 1763524253 + 86400
+
+                Time calculation examples:
+                - Tomorrow 9AM = %d + (9 * 3600) = %d
+                - Tomorrow 10AM = %d + (10 * 3600) = %d
+                - Tomorrow 2PM = %d + (14 * 3600) = %d
+
+                Formula: tomorrow_midnight_timestamp + (hour * 3600) + (minute * 60)
+                Example: "明天上午9点" → %d
+                Example: "明天下午2点" → %d
+
+                Action: "创建"→"add", "查询"→"find"
+                Return JSON only, no markdown.
+                keep Chinese output.
+                """,
+                userInput,
+                currentTimestamp,
+                tomorrowMidnightTs,
+                tomorrowMidnightTs, tomorrowMidnightTs + 9 * 3600,
+                tomorrowMidnightTs, tomorrowMidnightTs + 10 * 3600,
+                tomorrowMidnightTs, tomorrowMidnightTs + 14 * 3600,
+                tomorrowMidnightTs + 9 * 3600,
+                tomorrowMidnightTs + 14 * 3600);
 
         return callLLM(prompt);
     }
@@ -178,13 +205,33 @@ public class TodoAIHandler implements AIHandler {
             request.setDeadlineAt(deadlineAt);
 
             // 处理执行人ID列表
+            // 对应Go版本: user_list工具将用户名转换为ID
             JsonNode executeIdsNode = params.path("executeIds");
             if (executeIdsNode.isArray() && !executeIdsNode.isEmpty()) {
                 ArrayNode arrayNode = (ArrayNode) executeIdsNode;
                 List<String> executeIds = new ArrayList<>();
+
                 for (int i = 0; i < arrayNode.size(); i++) {
-                    executeIds.add(arrayNode.get(i).asText());
+                    String value = arrayNode.get(i).asText();
+
+                    // 判断是用户名还是用户ID
+                    // 如果包含中文或长度不像ObjectId（24位），认为是用户名
+                    if (value.matches(".*[\\u4e00-\\u9fa5]+.*") || value.length() != 24) {
+                        // 是用户名，需要转换为ID
+                        log.info("检测到用户名，尝试转换: {}", value);
+                        String userIdByName = userService.getUserIdByName(value);
+                        if (userIdByName != null) {
+                            executeIds.add(userIdByName);
+                            log.info("用户名 '{}' 转换为ID: {}", value, userIdByName);
+                        } else {
+                            log.warn("找不到用户名 '{}' 对应的ID，跳过", value);
+                        }
+                    } else {
+                        // 已经是ID，直接使用
+                        executeIds.add(value);
+                    }
                 }
+
                 request.setExecuteIds(executeIds);
             } else {
                 // 默认执行人为当前用户
@@ -205,14 +252,24 @@ public class TodoAIHandler implements AIHandler {
 
     /**
      * 处理查询待办
+     * 对应Go版本: todofind.go
      */
     private String handleFindTodo(String userId, JsonNode params) {
         try {
             // 获取查询参数
+            // 注意：0值表示不限制，应该设置为null
             Long startTime = params.path("startTime").isNumber() ?
                     params.path("startTime").asLong() : null;
             Long endTime = params.path("endTime").isNumber() ?
                     params.path("endTime").asLong() : null;
+
+            // 0值表示不设置时间限制
+            if (startTime != null && startTime == 0) {
+                startTime = null;
+            }
+            if (endTime != null && endTime == 0) {
+                endTime = null;
+            }
 
             // 构建查询请求
             TodoListRequest listRequest = new TodoListRequest();

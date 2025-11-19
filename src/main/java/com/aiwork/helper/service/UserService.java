@@ -61,4 +61,12 @@ public interface UserService {
      * 对应Go: svc/servicecontext.go initUser
      */
     void initAdminUser();
+
+    /**
+     * 根据用户名获取用户ID
+     * 对应Go版本: user_list工具的功能
+     * @param name 用户名
+     * @return 用户ID，如果找不到返回null
+     */
+    String getUserIdByName(String name);
 }
