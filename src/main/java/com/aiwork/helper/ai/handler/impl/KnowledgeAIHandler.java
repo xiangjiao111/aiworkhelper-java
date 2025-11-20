@@ -4,11 +4,15 @@ import com.aiwork.helper.ai.handler.AIHandler;
 import com.aiwork.helper.ai.knowledge.PDFProcessor;
 import com.aiwork.helper.ai.knowledge.VectorStoreService;
 import com.aiwork.helper.config.DashScopeProperties;
+import com.aiwork.helper.entity.ChatLog;
+import com.aiwork.helper.repository.ChatLogRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -17,6 +21,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -36,6 +41,7 @@ public class KnowledgeAIHandler implements AIHandler {
     private final VectorStoreService vectorStoreService;
     private final DashScopeProperties dashScopeProperties;
     private final ObjectMapper objectMapper;
+    private final ChatLogRepository chatLogRepository;
     private final RestTemplate restTemplate = new RestTemplate();
 
     @Override
@@ -52,11 +58,13 @@ public class KnowledgeAIHandler implements AIHandler {
 
     @Override
     public String handle(String userId, String userInput, String conversationId) {
-        log.info("Knowledge处理器处理请求: userId={}, input={}", userId, userInput);
+        log.info("Knowledge处理器处理请求: userId={}, input={}, conversationId={}",
+                userId, userInput, conversationId);
 
         try {
-            // 使用LLM分析用户意图
-            String intentJson = analyzeIntent(userInput);
+            // 使用LLM分析用户意图（带对话历史）
+            // 知识库场景：使用 userId 作为 memory key（对应 Go 的 ChatId）
+            String intentJson = analyzeIntent(userInput, userId);
             JsonNode intent = objectMapper.readTree(intentJson);
 
             String action = intent.path("action").asText();
@@ -77,30 +85,93 @@ public class KnowledgeAIHandler implements AIHandler {
     }
 
     /**
-     * 使用LLM分析用户意图
+     * 使用LLM分析用户意图（带对话历史）
+     *
+     * @param userInput 用户输入
+     * @param userId 用户ID（对应 Go 的 ChatId，用于获取该用户的对话历史）
      */
-    private String analyzeIntent(String userInput) throws Exception {
+    private String analyzeIntent(String userInput, String userId) throws Exception {
+        // 获取该用户的最近对话历史（从 AIService 的 memory 中获取）
+        String chatHistory = getChatHistoryFromMemory(userId, 10);
+
         String prompt = String.format("""
                 分析以下用户输入，判断是知识库查询还是知识库更新。
 
-                用户输入: %s
+                对话历史:
+                %s
+
+                当前用户输入: %s
 
                 请返回JSON格式:
                 {
                   "action": "query|search|ask|update|upload",
                   "parameters": {
                     "query": "查询问题(仅query/search/ask需要)",
-                    "filePath": "PDF文件路径(仅update/upload需要)"
+                    "filePath": "PDF文件路径(仅update/upload需要，从对话历史中提取)"
                   }
                 }
 
                 规则:
-                - 如果用户问问题(如"请假流程是什么"、"考勤制度"、"员工手册"),action为"query"
+                - 如��用户问问题(如"请假流程是什么"、"考勤制度"、"员工手册"),action为"query"
                 - 如果用户要上传/更新文件,action为"upload"
+                - 如果用户提到"根据上传的文件"或"刚上传的文件"，从对话历史中找到最近上传的文件路径
+                - 文件路径格式通常是: upload/xxx.pdf 或完整路径
                 - 只返回JSON,不要其他文字
-                """, userInput);
+                """, chatHistory, userInput);
 
         return callLLM(prompt);
+    }
+
+    /**
+     * 从 AIService 的 memory 中获取聊天历史
+     * 对应 Go 版本的 memory.LoadMemoryVariables()
+     *
+     * @param userId 用户ID（memory 的 key）
+     * @param limit 限制数量
+     */
+    private String getChatHistoryFromMemory(String userId, int limit) {
+        log.info("getChatHistoryFromMemory: userId={}, limit={}", userId, limit);
+
+        if (userId == null || userId.isEmpty()) {
+            log.warn("userId 为空，返回无历史记录");
+            return "（无历史记录）";
+        }
+
+        try {
+            // TODO: 这里需要从 AIService 的 conversationHistory (memory) 中获取
+            // 暂时从数据库获取（需要后续优化）
+            List<ChatLog> chatLogs = chatLogRepository.findBySendId(userId);
+
+            // 按时间倒序排序，获取最近的 limit 条
+            chatLogs.sort((a, b) -> Long.compare(b.getSendTime(), a.getSendTime()));
+            if (chatLogs.size() > limit) {
+                chatLogs = chatLogs.subList(0, limit);
+            }
+
+            log.info("从数据库查询到 {} 条历史记录", chatLogs.size());
+
+            if (chatLogs.isEmpty()) {
+                return "（无历史记录）";
+            }
+
+            // 构建历史消息文本（从旧到新）
+            List<String> messages = new ArrayList<>();
+            for (int i = chatLogs.size() - 1; i >= 0; i--) {
+                ChatLog log = chatLogs.get(i);
+                String role = "AI".equals(log.getSendId()) ? "AI助手" : "用户";
+                String msg = String.format("%s: %s", role, log.getMsgContent());
+                messages.add(msg);
+                this.log.debug("历史消息: {}", msg);
+            }
+
+            String history = String.join("\n", messages);
+            log.info("对话历史内容: {}", history);
+            return history;
+
+        } catch (Exception e) {
+            log.warn("获取聊天历史失败: {}", e.getMessage());
+            return "（无法获取历史记录）";
+        }
     }
 
     /**

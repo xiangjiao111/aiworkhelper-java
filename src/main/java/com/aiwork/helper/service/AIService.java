@@ -22,4 +22,13 @@ public interface AIService {
      * @param conversationId 会话ID
      */
     void clearHistory(String conversationId);
+
+    /**
+     * 将消息添加到会话历史记录中（用于文件上传等场景）
+     *
+     * @param conversationId 会话ID
+     * @param role 角色（user/assistant）
+     * @param content 消息内容
+     */
+    void addMessageToHistory(String conversationId, String role, String content);
 }

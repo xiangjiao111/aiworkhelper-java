@@ -117,13 +117,10 @@ public class VectorStoreService {
      * @return 向量
      */
     private float[] generateEmbedding(String text) throws Exception {
-        // 构建请求
+        // 构建请求（OpenAI兼容模式）
         ObjectNode requestBody = objectMapper.createObjectNode();
         requestBody.put("model", dashScopeProperties.getEmbedding().getModel());
-
-        ObjectNode input = objectMapper.createObjectNode();
-        input.putArray("texts").add(text);
-        requestBody.set("input", input);
+        requestBody.put("input", text);
 
         // 设置请求头
         HttpHeaders headers = new HttpHeaders();
@@ -133,15 +130,15 @@ public class VectorStoreService {
         HttpEntity<String> request = new HttpEntity<>(
                 objectMapper.writeValueAsString(requestBody), headers);
 
-        // 调用Embedding API
-        String url = dashScopeProperties.getBaseUrl().replace("/v1", "") + "/services/embeddings/text-embedding/text-embedding";
+        // 调用Embedding API（OpenAI兼容模式）
+        String url = dashScopeProperties.getBaseUrl() + "/embeddings";
+        log.debug("调用Embedding API: {}", url);
         ResponseEntity<String> response = restTemplate.postForEntity(url, request, String.class);
 
-        // 解析响应
+        // 解析响应（OpenAI兼容模式）
         JsonNode responseJson = objectMapper.readTree(response.getBody());
         JsonNode embeddingNode = responseJson
-                .path("output")
-                .path("embeddings")
+                .path("data")
                 .path(0)
                 .path("embedding");
 

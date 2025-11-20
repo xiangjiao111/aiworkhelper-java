@@ -114,6 +114,23 @@ public class AIServiceImpl implements AIService {
         log.info("已清除会话历史: conversationId={}", conversationId);
     }
 
+    @Override
+    public void addMessageToHistory(String conversationId, String role, String content) {
+        if (conversationId == null || conversationId.isEmpty()) {
+            log.warn("conversationId为空，无法添加消息到历史");
+            return;
+        }
+
+        ArrayNode messages = getOrCreateHistory(conversationId);
+        ObjectNode message = objectMapper.createObjectNode();
+        message.put("role", role);
+        message.put("content", content);
+        messages.add(message);
+
+        log.debug("已添加消息到会话历史: conversationId={}, role={}, content={}",
+                conversationId, role, content);
+    }
+
     /**
      * 获取或创建会话历史
      */
