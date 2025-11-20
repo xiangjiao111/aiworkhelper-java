@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.config;
 
 import com.aiwork.helper.websocket.ChatWebSocketHandler;
@@ -9,6 +13,8 @@ import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * WebSocket配置类
  * 对应Go版本: internal/handler/ws/ws.go NewWs()和Run()
  *

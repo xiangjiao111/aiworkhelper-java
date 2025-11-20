@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.exception;
 
 import com.aiwork.helper.common.Result;
@@ -15,6 +19,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.stream.Collectors;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 全局异常处理器
  * 捕获所有Controller抛出的异常，返回统一格式的错误响应
  * 对应Go版本: internal/handler/result.go ErrorHandler

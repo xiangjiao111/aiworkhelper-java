@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.security;
 
 import com.aiwork.helper.security.JwtTokenProvider;
@@ -8,6 +12,8 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 安全工具类
  * 提供获取当前用户信息的便捷方法
  * 对应Go版本: pkg/token/ctxtoken.go 的 GetUId

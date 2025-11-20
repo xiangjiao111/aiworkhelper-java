@@ -1,8 +1,14 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.entity.enums;
 
 import lombok.Getter;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 审批类型枚举
  * 1.通用，2.请假，3.补卡，4.外出，5.报销，6.付款，7.采购，8.收款，9.转正，10.离职，11.加班，12.合同
  */

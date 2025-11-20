@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.controller;
 
 import com.aiwork.helper.common.Result;
@@ -12,6 +16,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 审批控制器
  * 对应Go版本: internal/handler/api/approval.go
  */

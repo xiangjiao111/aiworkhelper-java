@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.service;
 
 import com.aiwork.helper.dto.request.*;
@@ -5,6 +9,8 @@ import com.aiwork.helper.dto.response.DepartmentResponse;
 import com.aiwork.helper.dto.response.DepartmentTreeResponse;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 部门服务接口
  * 对应Go版本: internal/logic/department.go Department接口
  */

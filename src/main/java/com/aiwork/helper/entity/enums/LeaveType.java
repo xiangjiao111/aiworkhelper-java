@@ -1,8 +1,14 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.entity.enums;
 
 import lombok.Getter;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 请假类型枚举
  * 1.事假, 2.调休, 3.病假, 4.年假, 5.产假, 6.陪产假, 7.婚假, 8.丧假, 9.哺乳假
  */

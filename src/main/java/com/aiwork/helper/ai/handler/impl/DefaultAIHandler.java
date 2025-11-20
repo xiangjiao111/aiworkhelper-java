@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.ai.handler.impl;
 
 import com.aiwork.helper.ai.handler.AIHandler;
@@ -7,6 +11,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 默认AI处理器
  * 对应Go版本: internal/logic/chatinternal/emptyhandle.go DefaultHandler
  *

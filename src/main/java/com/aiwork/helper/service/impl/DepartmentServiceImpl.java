@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.service.impl;
 
 import com.aiwork.helper.dto.request.*;
@@ -20,6 +24,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 部门服务实现
  * 对应Go版本: internal/logic/department.go
  */

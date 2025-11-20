@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.websocket;
 
 import com.aiwork.helper.security.JwtTokenProvider;
@@ -13,6 +17,8 @@ import org.springframework.web.socket.server.HandshakeInterceptor;
 import java.util.Map;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * WebSocket握手拦截器
  * 负责JWT Token验证和用户身份提取
  * 对应Go版本: internal/handler/ws/ws.go auth()方法

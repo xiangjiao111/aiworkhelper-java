@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.ai.router;
 
 import com.aiwork.helper.ai.handler.AIHandler;
@@ -19,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * AI智能路由器
  * 对应Go版本: pkg/langchain/router/router.go Router结构体
  *

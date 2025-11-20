@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.ai.handler.impl;
 
 import com.aiwork.helper.ai.handler.AIHandler;
@@ -24,6 +28,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 审批AI处理器
  * 对应Go版本: internal/logic/chatinternal/approvalhandle.go ApprovalHandle
  *

@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.common;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -7,6 +11,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 统一响应结果
  * 对应Go版本: pkg/httpx/response.go Response结构体
  */

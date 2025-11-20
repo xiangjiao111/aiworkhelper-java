@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.security;
 
 import jakarta.servlet.FilterChain;
@@ -17,6 +21,8 @@ import java.io.IOException;
 import java.util.ArrayList;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * JWT认证过滤器
  * 拦截所有请求，从Header中提取JWT Token并验证
  * 对应Go版本: internal/middleware/jwt.go

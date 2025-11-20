@@ -1,3 +1,7 @@
+/**
+ * @author: 公众号：IT杨秀才
+ * @doc:后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
+ */
 package com.aiwork.helper.security;
 
 import lombok.RequiredArgsConstructor;
@@ -20,6 +24,8 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
+ * author:  公众号：IT杨秀才
+ * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * Spring Security配置
  * 配置JWT认证、CORS、授权规则等
  */
