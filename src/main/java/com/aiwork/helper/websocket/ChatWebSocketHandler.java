@@ -7,6 +7,7 @@ package com.aiwork.helper.websocket;
 import com.aiwork.helper.dto.websocket.ChatMessage;
 import com.aiwork.helper.entity.enums.ChatType;
 import com.aiwork.helper.service.ChatService;
+import com.aiwork.helper.service.GroupService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.socket.*;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -32,6 +34,7 @@ public class ChatWebSocketHandler implements WebSocketHandler {
 
     private final ObjectMapper objectMapper;
     private final ChatService chatService;
+    private final GroupService groupService;
 
     /**
      * 用户ID到WebSocket会话的映射
@@ -241,7 +244,8 @@ public class ChatWebSocketHandler implements WebSocketHandler {
      * 处理群聊消息
      * 对应Go: groupChat方法
      *
-     * 注意：群聊消息只保存和广播，不自动调用AI
+     * 支持多群聊：根据conversationId从数据库获取群成员列表，只向该群的成员推送消息
+     * 自动添加发送者到群成员（如果还不是成员），实现兼容性
      * AI处理需要在用户@AI助手时单独触发（通过HTTP API）
      */
     private void handleGroupChat(ChatMessage message) {
@@ -252,10 +256,41 @@ public class ChatWebSocketHandler implements WebSocketHandler {
             log.error("保存群聊消息失败", e);
         }
 
-        // 广播用户消息给所有在线用户（包括发送者本人）
-        // 对应Go版本: s.sendByUids(ctx, req)
-        sendByUserIds(message);
-        log.info("群聊消息已广播: from={}, content={}", message.getSendId(), message.getContent());
+        // 获取群聊ID (conversationId)
+        String groupId = message.getConversationId();
+        if (groupId == null || groupId.isEmpty()) {
+            log.warn("群聊消息缺少conversationId，无法广播: from={}", message.getSendId());
+            return;
+        }
+
+        // 自动将发送者添加到群成员（如果还不是成员）
+        // 这样可以兼容前端直接发送群聊消息而不调用API创建群的情况
+        String senderId = message.getSendId();
+        if (senderId != null && !senderId.isEmpty()) {
+            try {
+                if (!groupService.isMember(groupId, senderId)) {
+                    groupService.addMember(groupId, senderId);
+                    log.info("自动添加发送者到群: groupId={}, userId={}", groupId, senderId);
+                }
+            } catch (Exception e) {
+                log.error("自动添加群成员失败: groupId={}, userId={}", groupId, senderId, e);
+            }
+        }
+
+        // 从数据库获取该群的所有成员ID
+        List<String> memberIds = groupService.getGroupMemberIds(groupId);
+
+        if (memberIds.isEmpty()) {
+            log.warn("群聊{}没有成员记录，将广播给所有在线用户: groupId={}", groupId, groupId);
+            // 如果数据库中没有群成员记录，回退到广播给所有人（兼容旧数据）
+            sendByUserIds(message);
+        } else {
+            // 只向该群的成员发送消息
+            sendByUserIds(message, memberIds.toArray(new String[0]));
+            log.info("群聊消息已发送给群成员: groupId={}, from={}, memberCount={}, onlineMemberCount={}",
+                    groupId, message.getSendId(), memberIds.size(),
+                    memberIds.stream().filter(this::isUserOnline).count());
+        }
     }
 
     /**

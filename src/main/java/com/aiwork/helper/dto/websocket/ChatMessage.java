@@ -22,7 +22,9 @@ import lombok.NoArgsConstructor;
 public class ChatMessage {
 
     /**
-     * 会话ID，群聊固定为"all"，私聊为双方用户ID生成的唯一标识
+     * 会话ID
+     * - 群聊：每个群有独立的conversationId（支持多群聊）
+     * - 私聊：双方用户ID生成的唯一标识
      */
     private String conversationId;
 

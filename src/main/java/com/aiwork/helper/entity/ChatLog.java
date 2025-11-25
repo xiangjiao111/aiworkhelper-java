@@ -23,7 +23,9 @@ public class ChatLog {
     private String id;
 
     /**
-     * 会话ID (群聊为"all"或群聊ID，私聊为生成的唯一标识)
+     * 会话ID
+     * - 群聊：每个群有独立的conversationId（支���多群聊）
+     * - 私聊：双方用户ID生成的唯一标识
      */
     @Indexed
     @Field("conversationId")
