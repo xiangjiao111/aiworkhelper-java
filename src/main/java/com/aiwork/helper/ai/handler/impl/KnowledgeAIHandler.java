@@ -81,6 +81,7 @@ public class KnowledgeAIHandler implements AIHandler {
             return switch (action) {
                 case "query", "search", "ask" -> handleKnowledgeRetrieval(userInput);
                 case "update", "upload" -> handleKnowledgeUpdate(params);
+                case "clear", "reset" -> handleKnowledgeClear();
                 default -> "抱歉,我不确定您想对知识库进行什么操作。您可以问知识库问题,或者上传PDF文件更新知识库。";
             };
 
@@ -110,7 +111,7 @@ public class KnowledgeAIHandler implements AIHandler {
 
                 请返回JSON格式:
                 {
-                  "action": "query|search|ask|update|upload",
+                  "action": "query|search|ask|update|upload|clear|reset",
                   "parameters": {
                     "query": "查询问题(仅query/search/ask需要)",
                     "filePath": "PDF文件路径(仅update/upload需要，从对话历史中提取)"
@@ -118,8 +119,9 @@ public class KnowledgeAIHandler implements AIHandler {
                 }
 
                 规则:
-                - 如��用户问问题(如"请假流程是什么"、"考勤制度"、"员工手册"),action为"query"
+                - 如果用户问问题(如"请假流程是什么"、"考勤制度"、"员工手册"),action为"query"
                 - 如果用户要上传/更新文件,action为"upload"
+                - 如果用户要清空/重置/删除知识库,action为"clear"
                 - 如果用户提到"根据上传的文件"或"刚上传的文件"，从对话历史中找到最近上传的文件路径
                 - 文件路径格式通常是: upload/xxx.pdf 或完整路径
                 - 只返回JSON,不要其他文字
@@ -272,6 +274,21 @@ public class KnowledgeAIHandler implements AIHandler {
         } catch (Exception e) {
             log.error("知识库更新失败", e);
             return "知识库更新失败: " + e.getMessage();
+        }
+    }
+
+    /**
+     * 处理清空知识库
+     */
+    private String handleKnowledgeClear() {
+        try {
+            int sizeBefore = vectorStoreService.size();
+            vectorStoreService.clear();
+            return String.format("知识库已清空!\n清空前文档数: %d\n当前知识库大小: %d",
+                    sizeBefore, vectorStoreService.size());
+        } catch (Exception e) {
+            log.error("清空知识库失败", e);
+            return "清空知识库失败: " + e.getMessage();
         }
     }
 

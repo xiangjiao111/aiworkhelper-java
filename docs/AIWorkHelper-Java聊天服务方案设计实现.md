@@ -207,13 +207,64 @@ sequenceDiagram
     end
 ```
 
-### 群聊消息的广播机制
+### 群聊消息的定向推送机制
 
-群聊消息的处理与私聊类似���首先持久化，然后广播。区别在于广播是推送给所有在线用户，而不仅仅是特定接收者。调用`sendByUserIds`时不传用户ID参数，方法内部会遍历`uidToSession`的所有value，向每个在线的WebSocket连接发送消息。
+群聊消息的处理比私聊更复杂。我们实现了真正的多群聊功能，每个群有独立的`conversationId`和成员列表，支持创建多个独立的群聊。
 
-值得注意的是，发送者本人也会收到这条消息的回显。这是群聊的常见实现方式——客户端发送消息后立即在界面上显示，然后服务器广播消息，发送者再次收到（通常客户端会根据消息ID去重）。这种设计保证了所有用户看到消息的顺序是一致的，都是服务器确认后的顺序。
+当处理群聊消息时，`handleGroupChat`方法会执行以下步骤：
 
-当前的实现中，群聊是一个全局的聊天室，所有用户都在同一个群里。`conversationId`固定为"all"。这个设计足够简单，但缺乏灵活性。未来如果需要支持多个群聊，需要在`ChatMessage`中传递群ID，服务器维护群成员列表，广播时只推送给群成员。这就需要引入群组管理功能，包括创建群、加入群、退出群等操作。
+1. **持久化消息**：首先调用`ChatService.saveGroupChat`将消息保存到MongoDB
+2. **自动添加发送者**：检查发送者是否是群成员，如果不是则自动添加（兼容性处理）
+3. **查询群成员**：从`group_member`表中查询该群的所有成员ID列表
+4. **定向推送**：只向群成员推送消息，而不是广播给所有在线用户
+
+这种设计实现了群聊消息的隔离——群A的消息只推送给群A的成员，群B的用户不会收到。这保证了多群聊场景下的消息准确性和隐私性。
+
+**群成员自动添加机制**：当用户发送群聊消息时，后端会自动检查发送者是否已经是群成员。如果不是，会自动将其添加到群成员表。这种设计提供了良好的兼容性——即使���端忘记调用创建群的API，后端也能自动处理，降低了前后端的耦合度。
+
+**回退机制**：如果数据库中没有找到群成员记录（可能是旧数据或异常情况），系统会回退到广播模式，向所有在线用户推送消息。这保证了系统的健壮性，避免因为数据异常导致消息无法发送。
+
+值得注意的是，发送者本人也会收到这条消息的回显。这是群聊的常见实现方式——客户端发送消息后立即在界面上显示，然后服务器推送消息，发送者再次收到（通常客户端会根据消息ID去重）。这种设计保证了所有��户看到消息的顺序是一致的，都是服务器确认后的顺序。
+
+```java
+private void handleGroupChat(ChatMessage message) {
+    // 1. 保存消息到数据库
+    chatService.saveGroupChat(message);
+
+    // 2. 获取群ID
+    String groupId = message.getConversationId();
+
+    // 3. 自动添加发送者到群成员（如果还不是）
+    String senderId = message.getSendId();
+    if (!groupService.isMember(groupId, senderId)) {
+        groupService.addMember(groupId, senderId);
+    }
+
+    // 4. 查询群成员列表
+    List<String> memberIds = groupService.getGroupMemberIds(groupId);
+
+    // 5. 定向推送给群成员
+    if (!memberIds.isEmpty()) {
+        sendByUserIds(message, memberIds.toArray(new String[0]));
+        log.info("群聊消息已推送: groupId={}, memberCount={}", groupId, memberIds.size());
+    } else {
+        // 回退：广播给所有在线用户
+        sendByUserIds(message);
+        log.warn("群{}无成员记录，回退到广播模式", groupId);
+    }
+}
+```
+
+**群聊管理功能**：系统提供了完整的群聊管理API：
+
+- `POST /v1/group/create` - 创建群聊，指定群名称和成员列表
+- `GET /v1/group/{groupId}/members` - 获取群成员列表
+- `POST /v1/group/members/add` - 添加群成员
+- `DELETE /v1/group/{groupId}/members/{userId}` - 移除群成员
+
+前端在创建群聊时，应该先调用创建群聊API保存群成员关系，然后再发送WebSocket欢迎消息。这样可以确保所有被邀请的成员都能正确接收到后续的群聊消息。
+
+**数据模型**：群成员关系存储在`group_member`集合中，包含`groupId`和`userId`的映射关系，并在两个字段上建立了复合索引以优化查询性能。
 
 ## AI智能路由集成
 
@@ -291,7 +342,7 @@ graph TB
 
 所有的聊天消息都会被持久化到MongoDB的`chat_log`集合。`ChatLog`实体的设计考虑了查询效率和存储空间的平衡。核心字段包括：
 
-- `conversationId`：会话ID，是查询的主要条件，建立了索引。群聊固定为"all"，私聊通过双方用户ID生成
+- `conversationId`：会话ID，是查询的主要条件，建立了索引。群聊为每个群的独立ID（如"group_1234567890"），私聊通过双方用户ID生成
 - `sendId`和`recvId`：发送者和接收者的用户ID。群聊时recvId为空
 - `chatType`：消息类型，1为群聊、2为私聊，用于区分不同的聊天场景
 - `msgContent`：消息文本内容

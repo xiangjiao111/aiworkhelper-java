@@ -74,6 +74,9 @@ public class SecurityConfig {
                     // 健康检查接口允许访问
                     .requestMatchers("/actuator/**").permitAll()
 
+                    // 知识库诊断接口允许访问
+                    .requestMatchers("/api/knowledge/diag/**").permitAll()
+
                     // 其他所有请求都需要认证
                     .anyRequest().authenticated()
                 )

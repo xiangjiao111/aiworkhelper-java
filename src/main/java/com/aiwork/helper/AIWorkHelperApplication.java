@@ -38,4 +38,3 @@ public class AIWorkHelperApplication {
         System.out.println("==============================================");
     }
 }
-
