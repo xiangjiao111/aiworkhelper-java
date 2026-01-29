@@ -168,11 +168,25 @@ public class VectorStoreService {
     /**
      * 添加文档到向量库
      * 对应Go版本: store.AddDocuments
+     * 如果同一来源的文档已存在，则先删除旧文档再添加新文档
      *
      * @param chunks 文档块列表
      */
     public void addDocuments(List<PDFProcessor.DocumentChunk> chunks) throws Exception {
-        log.info("开始添加 {} 个文档块到 Redis 向量库", chunks.size());
+        if (chunks.isEmpty()) {
+            log.warn("文档块列表为空，跳过添加");
+            return;
+        }
+
+        // 获取文档来源（所有 chunk 来源相同）
+        String source = chunks.get(0).getSource();
+        log.info("开始添加 {} 个文档块到 Redis 向量库，来源: {}", chunks.size(), source);
+
+        // 先删除同一来源的旧文档（实现覆盖更新）
+        int deletedCount = deleteBySource(source);
+        if (deletedCount > 0) {
+            log.info("已删除来源 {} 的 {} 个旧文档", source, deletedCount);
+        }
 
         RedisCommands<byte[], byte[]> commands = lettuceConnection.sync();
 
@@ -188,13 +202,13 @@ public class VectorStoreService {
 
             // 4. 存储到 Redis Hash（使用 Lettuce 原生命令）
             String content = chunk.getContent();
-            String source = chunk.getSource();
+            String chunkSource = chunk.getSource();
             int page = chunk.getChunkIndex();
 
             // 使用 HashMap 构建字段（因为 byte[] 不能直接用于 Map.of）
             java.util.Map<byte[], byte[]> fields = new java.util.HashMap<>();
             fields.put("content".getBytes(StandardCharsets.UTF_8), content.getBytes(StandardCharsets.UTF_8));
-            fields.put("source".getBytes(StandardCharsets.UTF_8), source.getBytes(StandardCharsets.UTF_8));
+            fields.put("source".getBytes(StandardCharsets.UTF_8), chunkSource.getBytes(StandardCharsets.UTF_8));
             fields.put("page".getBytes(StandardCharsets.UTF_8), String.valueOf(page).getBytes(StandardCharsets.UTF_8));
             fields.put("content_vector".getBytes(StandardCharsets.UTF_8), vectorBytes);
 
@@ -204,6 +218,41 @@ public class VectorStoreService {
         }
 
         log.info("文档添加完成，当前向量库大小: {}", size());
+    }
+
+    /**
+     * 根据来源删除文档
+     * 用于在更新文档前删除同一来源的旧文档
+     *
+     * @param source 文档来源（文件路径）
+     * @return 删除的文档数量
+     */
+    public int deleteBySource(String source) {
+        int deletedCount = 0;
+        try {
+            RedisCommands<byte[], byte[]> commands = lettuceConnection.sync();
+
+            // 获取所有文档 key
+            List<byte[]> keys = commands.keys((DOC_PREFIX + "*").getBytes(StandardCharsets.UTF_8));
+            if (keys == null || keys.isEmpty()) {
+                return 0;
+            }
+
+            // 遍历检查每个文档的 source 字段
+            for (byte[] key : keys) {
+                byte[] sourceValue = commands.hget(key, "source".getBytes(StandardCharsets.UTF_8));
+                if (sourceValue != null) {
+                    String docSource = new String(sourceValue, StandardCharsets.UTF_8);
+                    if (source.equals(docSource)) {
+                        commands.del(key);
+                        deletedCount++;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.error("根据来源删除文档失败: source={}, error={}", source, e.getMessage());
+        }
+        return deletedCount;
     }
 
     /**
