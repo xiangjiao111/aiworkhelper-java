@@ -91,7 +91,7 @@ ai:
     # 最大Token限制（字符数估算，约等于1.5倍的token数）
     # 当对话超过此限制时，自动调用LLM生成摘要，保留关键信息
     # 默认2000字符，约等于3000 tokens
-    max-token-limit: 100
+    max-token-limit: 2000
 
 # 文件上传配置
 upload:
