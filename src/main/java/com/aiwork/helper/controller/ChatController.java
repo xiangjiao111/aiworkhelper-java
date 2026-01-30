@@ -39,15 +39,18 @@ public class ChatController {
         // 获取当前登录用户ID
         String userId = SecurityUtils.getCurrentUserId();
 
-        log.info("AI聊天请求: userId={}, prompts={}, chatType={}, relationId={}",
-                userId, request.getPrompts(), request.getChatType(), request.getRelationId());
+        log.info("AI聊天请求: userId={}, prompts={}, chatType={}, relationId={}, startTime={}, endTime={}",
+                userId, request.getPrompts(), request.getChatType(), request.getRelationId(),
+                request.getStartTime(), request.getEndTime());
 
         try {
             // 调用AI服务处理聊天
             String aiResponse = chatService.handleAIChat(
                     userId,
                     request.getPrompts(),
-                    request.getRelationId()
+                    request.getRelationId(),
+                    request.getStartTime(),
+                    request.getEndTime()
             );
 
             // 构建响应

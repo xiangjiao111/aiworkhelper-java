@@ -4,6 +4,7 @@
  */
 package com.aiwork.helper.controller;
 
+import com.aiwork.helper.ai.tools.FileTools;
 import com.aiwork.helper.common.Result;
 import com.aiwork.helper.dto.response.FileResponse;
 import com.aiwork.helper.entity.ChatLog;
@@ -136,7 +137,10 @@ public class UploadController {
             String message = String.format("文件 \"%s\" 已上传成功，文件路径: %s",
                     originalFilename, fileResp.getFile());
 
-            // 1. 保存到数据库（持久化）- 仍需要保存，用于数据持久化
+            // 1. 保存到FileTools的内存缓存（关键！供Agent的Tool使用）
+            FileTools.saveUploadedFile(userId, fileResp.getFile(), originalFilename);
+
+            // 2. 保存到数据库（持久化）
             ChatLog chatLog = new ChatLog();
             chatLog.setConversationId(conversationId != null ? conversationId : "knowledge");
             chatLog.setSendId(userId);
@@ -146,8 +150,7 @@ public class UploadController {
             chatLog.setSendTime(System.currentTimeMillis() / 1000);
             chatLogRepository.save(chatLog);
 
-            // 2. 直接添加到内存缓存（关键！）
-            // 使用 userId 作为 memory key（对应 Go 的 ChatId）
+            // 3. 同时保存到旧的AIService内存（兼容旧逻辑）
             aiService.addMessageToHistory(userId, "user", message);
 
             log.info("文件信息已保存到聊天记忆: userId={}, file={}", userId, fileResp.getFile());

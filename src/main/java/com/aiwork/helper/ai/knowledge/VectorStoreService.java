@@ -46,8 +46,8 @@ import java.util.UUID;
  *
  * 功能:
  * - 文本向量化(使用DashScope Embedding API)
- * - 向量存储(内存存储,可扩展为Redis/Milvus)
- * - 相似度检索
+ * - 向量存储(使用Redis + RediSearch向量索引)
+ * - 相似度检索(使用RediSearch FT.SEARCH进行KNN搜索)
  */
 @Slf4j
 @Service

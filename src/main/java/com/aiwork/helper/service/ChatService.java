@@ -33,10 +33,12 @@ public interface ChatService {
      * 对应Go: AIChat(ctx, req)
      * @param userId 用户ID
      * @param content 用户输入内容
-     * @param conversationId 会话ID
+     * @param relationId 关联ID（群聊ID等）
+     * @param startTime 开始时间（Unix时间戳）
+     * @param endTime 结束时间（Unix时间戳）
      * @return AI响应内容
      */
-    String handleAIChat(String userId, String content, String conversationId);
+    String handleAIChat(String userId, String content, String relationId, Long startTime, Long endTime);
 
     /**
      * 获取聊天历史

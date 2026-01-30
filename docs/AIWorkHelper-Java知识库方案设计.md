@@ -66,7 +66,7 @@ graph TB
     end
 
     subgraph 存储层
-        L --> S[(内存向量存储)]
+        L --> S[(Redis向量存储)]
         E --> T[(文件系统)]
         D --> U[(MongoDB)]
     end
@@ -216,7 +216,7 @@ public static class DocumentChunk {
 
 ## 4. 向量化与存储设计
 
-向量化是将文本转换为高维数值向量的过程，这种表示方式能够捕捉文本的语义信息，使得语义相近的文本在向量空间中距离更近。Java 版本使用阿里云 DashScope 的 Embedding API 进行向量化，并采用内存存储方案管理向量数据。
+向量化是将文本转换为高维数值向量的过程，这种表示方式能够捕捉文本的语义信息，使得语义相近的文本在向量空间中距离更近。Java 版本使用阿里云 DashScope 的 Embedding API 进行向量化，并采用 Redis + RediSearch 方案管理向量数据。
 
 ### 4.1 向量化原理
 
@@ -262,69 +262,116 @@ private float[] generateEmbedding(String text) throws Exception {
 
 ### 4.2 向量存储方案
 
-> **注意**：Java 版本当前使用内存 HashMap 存储向量数据，与 Go 版本使用的 Redis Vector Store 不同。这是一个简化实现，适合开发测试和小规模应用场景。
-
-Java 版本的向量存储采用 `HashMap<String, StoredDocument>` 结构，以文档 ID 为键，存储文档内容和对应的向量。这种方案的优点是实现简单、访问速度快；缺点是数据存储在内存中，服务重启后会丢失，且不支持分布式部署。
+Java 版本使用 **Redis + RediSearch** 作为向量存储方案，与 Go 版本保持一致。这种方案的优点是数据可持久化、支持分布式部署、检索效率高；系统使用 Lettuce 客户端连接 Redis，并通过 RediSearch 模块实现向量索引和搜索功能。
 
 ```mermaid
 graph LR
     subgraph VectorStoreService
-        A[HashMap vectorStore]
-        B[documentIdCounter]
+        A[Lettuce连接]
+        B[RediSearch索引]
     end
 
-    subgraph StoredDocument
-        C[id: doc_0]
-        D[content: 文本内容]
-        E[source: 文件路径]
-        F[chunkIndex: 0]
-        G[embedding: float数组]
+    subgraph Redis存储
+        C[doc:knowledge_java:uuid1]
+        D[doc:knowledge_java:uuid2]
+        E[doc:knowledge_java:uuid3]
     end
 
-    A --> C
-    C --> D
-    C --> E
+    subgraph Hash字段
+        F[content: 文本内容]
+        G[source: 文件路径]
+        H[page: 块索引]
+        I[content_vector: 向量二进制]
+    end
+
+    A --> B
+    B --> C
+    B --> D
+    B --> E
     C --> F
     C --> G
+    C --> H
+    C --> I
 ```
 
-### 4.3 存储结构设计
+### 4.3 Redis 索引配置
 
-存储的文档结构通过 `StoredDocument` 内部类定义，包含完整的文档信息和向量数据：
+系统在启动时会自动创建 RediSearch 向量索引（如果不存在）。索引配置如下：
+
+- **索引名称**：`knowledge_java`
+- **文档前缀**：`doc:knowledge_java:`
+- **向量维度**：1024（与 DashScope text-embedding-v3 模型一致）
+- **距离度量**：余弦相似度（COSINE）
+- **索引类型**：FLAT（适合中小规模数据）
+
+```java
+// 索引创建的核心配置
+private static final String INDEX_NAME = "knowledge_java";
+private static final String DOC_PREFIX = "doc:knowledge_java:";
+private static final int VECTOR_DIM = 1024;
+
+// 创建索引时的 Schema 定义
+// content: TEXT - 文档内容，支持全文搜索
+// source: TEXT - 来源文件路径
+// page: NUMERIC - 块索引
+// content_vector: VECTOR FLAT - 向量字段，使用 FLAT 索引
+```
+
+### 4.4 存储结构设计
+
+存储的文档结构通过 `StoredDocument` 内部类定义，包含完整的文档信息：
 
 ```java
 public static class StoredDocument {
-    private String id;           // 文档ID (doc_0, doc_1, ...)
+    private String id;           // 文档ID (doc:knowledge_java:uuid)
     private String content;      // 文档内容
     private String source;       // 来源文件
     private int chunkIndex;      // 块索引
-    private float[] embedding;   // 向量
+    private float[] embedding;   // 向量（用于查询结果）
 }
 ```
 
-文档添加流程会为每个文档块生成唯一 ID，调用 Embedding API 生成向量，然后存入 HashMap：
+文档添加流程会为每个文档块生成唯一 UUID，调用 Embedding API 生成向量，然后通过 Lettuce 客户端存储到 Redis：
 
 ```java
 public void addDocuments(List<PDFProcessor.DocumentChunk> chunks) throws Exception {
-    log.info("开始添加 {} 个文档块到向量库", chunks.size());
+    if (chunks.isEmpty()) {
+        return;
+    }
+
+    // 获取文档来源（所有 chunk 来源相同）
+    String source = chunks.get(0).getSource();
+    log.info("开始添加 {} 个文档块到 Redis 向量库，来源: {}", chunks.size(), source);
+
+    // 先删除同一来源的旧文档（实现覆盖更新）
+    int deletedCount = deleteBySource(source);
+    if (deletedCount > 0) {
+        log.info("已删除来源 {} 的 {} 个旧文档", source, deletedCount);
+    }
+
+    RedisCommands<byte[], byte[]> commands = lettuceConnection.sync();
 
     for (PDFProcessor.DocumentChunk chunk : chunks) {
         // 1. 生成文档向量
         float[] embedding = generateEmbedding(chunk.getContent());
 
-        // 2. 存储文档
-        String docId = "doc_" + (documentIdCounter++);
-        StoredDocument storedDoc = new StoredDocument();
-        storedDoc.setId(docId);
-        storedDoc.setContent(chunk.getContent());
-        storedDoc.setSource(chunk.getSource());
-        storedDoc.setChunkIndex(chunk.getChunkIndex());
-        storedDoc.setEmbedding(embedding);
+        // 2. 生成文档 ID（使用 UUID 确保唯一性）
+        String docId = DOC_PREFIX + UUID.randomUUID().toString();
 
-        vectorStore.put(docId, storedDoc);
+        // 3. 将向量转换为二进制格式（小端序，与 Redis 向量格式兼容）
+        byte[] vectorBytes = floatArrayToBytes(embedding);
+
+        // 4. 存储到 Redis Hash
+        Map<byte[], byte[]> fields = new HashMap<>();
+        fields.put("content".getBytes(), chunk.getContent().getBytes());
+        fields.put("source".getBytes(), chunk.getSource().getBytes());
+        fields.put("page".getBytes(), String.valueOf(chunk.getChunkIndex()).getBytes());
+        fields.put("content_vector".getBytes(), vectorBytes);
+
+        commands.hset(docId.getBytes(), fields);
     }
 
-    log.info("文档添加完成，当前向量库大小: {}", vectorStore.size());
+    log.info("文档添加完成，当前向量库大小: {}", size());
 }
 ```
 
@@ -343,68 +390,60 @@ flowchart TD
     A[用户提出问题] --> B[生成问题向量]
     B --> C{向量库是否为空?}
     C -->|是| D[提示用户上传文档]
-    C -->|否| E[计算与所有文档的相似度]
-    E --> F[按相似度排序取TOP-3]
+    C -->|否| E[使用RediSearch FT.SEARCH进行KNN搜索]
+    E --> F[返回TOP-3最相似文档]
     F --> G[拼接文档构建上下文]
     G --> H[LLM基于上下文生成答案]
     H --> I[返回答案给用户]
 ```
 
-核心检索逻辑实现在 `VectorStoreService.searchSimilar()` 方法中。该方法接收用户的查询文本和期望返回的文档数量，首先调用 Embedding API 将查询文本转换为向量，然后遍历向量库中的所有文档计算余弦相似度，最后返回相似度最高的若干文档：
+核心检索逻辑实现在 `VectorStoreService.searchSimilar()` 方法中。该方法接收用户的查询文本和期望返回的文档数量，首先调用 Embedding API 将查询文本转换为向量，然后使用 RediSearch 的 FT.SEARCH 命令执行 KNN（K近邻）向量搜索，最后返回相似度最高的若干文档：
 
 ```java
 public List<StoredDocument> searchSimilar(String query, int topK) throws Exception {
-    if (vectorStore.isEmpty()) {
+    int currentSize = size();
+    if (currentSize == 0) {
+        log.warn("向量库为空，无法检索");
         return new ArrayList<>();
     }
 
     // 1. 生成查询向量
     float[] queryEmbedding = generateEmbedding(query);
+    byte[] queryVectorBytes = floatArrayToBytes(queryEmbedding);
 
-    // 2. 计算所有文档的相似度
-    List<SimilarityScore> scores = new ArrayList<>();
-    for (StoredDocument doc : vectorStore.values()) {
-        float similarity = cosineSimilarity(queryEmbedding, doc.getEmbedding());
-        scores.add(new SimilarityScore(doc, similarity));
-    }
+    // 2. 使用 RediSearch FT.SEARCH 进行向量搜索
+    String searchQuery = "*=>[KNN " + topK + " @content_vector $query_vec AS score]";
 
-    // 3. 排序并返回topK
-    scores.sort((a, b) -> Float.compare(b.similarity, a.similarity));
+    RedisCommands<byte[], byte[]> commands = lettuceConnection.sync();
 
-    List<StoredDocument> results = new ArrayList<>();
-    for (int i = 0; i < Math.min(topK, scores.size()); i++) {
-        results.add(scores.get(i).document);
-        log.debug("检索结果 {}: 相似度={}", i+1, scores.get(i).similarity);
-    }
+    CommandArgs<byte[], byte[]> searchArgs = new CommandArgs<>(ByteArrayCodec.INSTANCE)
+            .add(INDEX_NAME.getBytes())
+            .add(searchQuery.getBytes())
+            .add("PARAMS".getBytes())
+            .add("2".getBytes())
+            .add("query_vec".getBytes())
+            .add(queryVectorBytes)
+            .add("SORTBY".getBytes())
+            .add("score".getBytes())
+            .add("RETURN".getBytes())
+            .add("3".getBytes())
+            .add("content".getBytes())
+            .add("source".getBytes())
+            .add("page".getBytes())
+            .add("DIALECT".getBytes())
+            .add("2".getBytes());
+
+    List<Object> result = commands.dispatch(RediSearchCommand.FT_SEARCH,
+            new ArrayOutput<>(ByteArrayCodec.INSTANCE), searchArgs);
+
+    // 3. 解析搜索结果
+    List<StoredDocument> results = parseSearchResults(result);
 
     return results;
 }
 ```
 
-相似度计算采用余弦相似度算法，该算法通过计算两个向量夹角的余弦值来衡量它们的相似程度。余弦值越接近 1，表示两个向量方向越一致，语义越相似：
-
-```java
-private float cosineSimilarity(float[] vec1, float[] vec2) {
-    if (vec1.length != vec2.length) {
-        throw new IllegalArgumentException("向量维度不匹配");
-    }
-
-    float dotProduct = 0.0f;
-    float norm1 = 0.0f;
-    float norm2 = 0.0f;
-
-    for (int i = 0; i < vec1.length; i++) {
-        dotProduct += vec1[i] * vec2[i];
-        norm1 += vec1[i] * vec1[i];
-        norm2 += vec2[i] * vec2[i];
-    }
-
-    if (norm1 == 0.0f || norm2 == 0.0f) {
-        return 0.0f;
-    }
-
-    return dotProduct / (float) (Math.sqrt(norm1) * Math.sqrt(norm2));
-}
+RediSearch 使用余弦相似度（COSINE）作为距离度量，通过建立的向量索引可以高效地进行 KNN 搜索，无需遍历所有文档。相比内存中逐个计算相似度的方式，这种方法在大规模数据下性能更优。
 ```
 
 ### 5.2 检索参数优化
@@ -517,13 +556,79 @@ private String handleKnowledgeUpdate(JsonNode params) {
 }
 ```
 
-### 6.2 增量更新策略
+### 6.2 覆盖更新策略
 
-当前 Java 版本采用增量添加的更新策略。每次上传新文档时，系统会将新文档的内容追加到现有向量库中，而不会覆盖或删除已有的文档。这种策略的实现非常简单，每次调用 `addDocuments` 方法时，新的文档块会被分配递增的 ID 并存入 HashMap。
+Java 版本采用**覆盖更新**的策略。当上传与已有文档相同来源（source 路径相同）的文件时，系统会先删除该来源的所有旧文档块，再添加新的文档块。这确保了知识库中不会存在同一文件的重复或过时内容。
 
-这种增量策略的优势在于实现简单且操作快速，用户不需要担心上传新文档会影响已有的知识内容。同时，所有历史文档都会被保留，不会因为新文档的加入而丢失。然而，这种策略也存在一些局限性。如果用户重复上传相同的文档，向量库中就会产生冗余数据。此外，当需要更新某个文档的新版本时，旧版本的内容仍然会保留在知识库中，可能导致检索结果中出现过时的信息。
+```java
+/**
+ * 根据来源删除文档
+ * 用于在更新文档前删除同一来源的旧文档
+ */
+public int deleteBySource(String source) {
+    int deletedCount = 0;
+    RedisCommands<byte[], byte[]> commands = lettuceConnection.sync();
 
-向量库提供了 `clear()` 方法用于清空所有数据，这在需要完全重建知识库时非常有用。需要特别注意的是，由于当前版本采用内存存储方案，服务重启后向量库中的所有数据都会丢失，需要重新上传文档来重建知识库。在生产环境中，建议升级为支持持久化的存储方案。
+    // 获取所有文档 key
+    List<byte[]> keys = commands.keys((DOC_PREFIX + "*").getBytes());
+    if (keys == null || keys.isEmpty()) {
+        return 0;
+    }
+
+    // 遍历检查每个文档的 source 字段
+    for (byte[] key : keys) {
+        byte[] sourceValue = commands.hget(key, "source".getBytes());
+        if (sourceValue != null) {
+            String docSource = new String(sourceValue);
+            if (source.equals(docSource)) {
+                commands.del(key);
+                deletedCount++;
+            }
+        }
+    }
+    return deletedCount;
+}
+```
+
+更新机制总结：
+- **新文件**（来源路径不存在）：直接添加到知识库
+- **已有文件**（来源路径已存在）：先删除旧文档，再添加新文档（覆盖更新）
+- **清空知识库**：用户可通过发送"清空知识库"指令完全清空
+
+### 6.3 清空知识库功能
+
+系统支持通过自然语言指令清空知识库。当用户发送"清空知识库"或"重置知识库"时，系统会删除 Redis 中的向量索引和所有文档数据，然后重建空索引：
+
+```java
+public void clear() {
+    RedisCommands<byte[], byte[]> commands = lettuceConnection.sync();
+
+    // 1. 删除索引
+    try {
+        CommandArgs<byte[], byte[]> dropArgs = new CommandArgs<>(ByteArrayCodec.INSTANCE)
+                .add(INDEX_NAME.getBytes());
+        commands.dispatch(RediSearchCommand.FT_DROPINDEX,
+                new ArrayOutput<>(ByteArrayCodec.INSTANCE), dropArgs);
+        log.info("已删除索引: {}", INDEX_NAME);
+    } catch (Exception e) {
+        log.warn("删除索引失败（可能不存在）: {}", e.getMessage());
+    }
+
+    // 2. 删除所有文档
+    List<byte[]> keys = commands.keys((DOC_PREFIX + "*").getBytes());
+    if (keys != null && !keys.isEmpty()) {
+        commands.del(keys.toArray(new byte[0][]));
+        log.info("已删除 {} 个文档", keys.size());
+    }
+
+    // 3. 重建索引
+    createIndexIfNotExists();
+
+    log.info("向量库已完全重置");
+}
+```
+
+由于使用 Redis 持久化存储，服务重启后知识库数据不会丢失。
 
 ---
 
@@ -567,9 +672,12 @@ public class KnowledgeAIHandler implements AIHandler {
 
 ### 7.2 意图识别与请求分发
 
-当处理器接收到用户请求时，首先需要理解用户的真实意图。用户可能是想查询知识库中的信息，也可能是想上传新文档更新知识库。处理器通过调用大语言模型来分析用户输入，模型会返回一个 JSON 格式的结果，包含识别出的操作类型和相关参数。
+当处理器接收到用户请求时，首先需要理解用户的真实意图。用户可能是想查询知识库中的信息、上传新文档更新知识库，或者清空知识库。处理器通过调用大语言模型来分析用户输入，模型会返回一个 JSON 格式的结果，包含识别出的操作类型和相关参数。
 
-意图识别完成后，处理器根据操作类型将请求分发到对应的处理方法。如果是查询类操作（query、search、ask），则调用 `handleKnowledgeRetrieval` 方法执行知识检索；如果是更新类操作（update、upload），则调用 `handleKnowledgeUpdate` 方法处理文档上传。这种基于意图的分发机制使得处理器能够灵活应对不同类型的用户请求：
+意图识别完成后，处理器根据操作类型将请求分发到对应的处理方法：
+- **查询类操作**（query、search、ask）：调用 `handleKnowledgeRetrieval` 方法执行知识检索
+- **更新类操作**（update、upload）：调用 `handleKnowledgeUpdate` 方法处理文档上传
+- **清空操作**（clear、reset）：调用 `handleKnowledgeClear` 方法清空知识库
 
 ```java
 @Override
@@ -584,6 +692,7 @@ public String handle(String userId, String userInput, String conversationId) {
         return switch (action) {
             case "query", "search", "ask" -> handleKnowledgeRetrieval(userInput);
             case "update", "upload" -> handleKnowledgeUpdate(params);
+            case "clear", "reset" -> handleKnowledgeClear();
             default -> "抱歉,我不确定您想对知识库进行什么操作。您可以问知识库问题,或者上传PDF文件更新知识库。";
         };
     } catch (Exception e) {
@@ -636,6 +745,7 @@ sequenceDiagram
     participant K as KnowledgeAIHandler
     participant P as PDFProcessor
     participant V as VectorStoreService
+    participant Redis as Redis+RediSearch
     participant API as DashScope API
 
     U->>R: "更新知识库，文件路径：upload/员工手册.pdf"
@@ -647,15 +757,17 @@ sequenceDiagram
     K->>P: loadAndSplitPDF(filePath, 500, 50)
     P-->>K: 返回文档块列表
     K->>V: addDocuments(chunks)
+    V->>Redis: 删除同来源的旧文档（覆盖更新）
     loop 为每个文档块生成向量
         V->>API: generateEmbedding(content)
         API-->>V: 向量数组
+        V->>Redis: HSET 存储文档和向量
     end
     V-->>K: 存储完成
     K-->>U: 知识库更新成功！文档块数：15
 ```
 
-在这个流程中，请求首先到达 `AIRouter`，路由器调用大语言模型分析用户意图，判断这是一个知识库相关的请求，因此将其转发给 `KnowledgeAIHandler`。处理器进一步分析用户输入，识别出这是一个上传操作，并提取出文件路径参数。随后，`PDFProcessor` 读取 PDF 文件内容，将其分割成多个 500 字符左右的文档块。最后，`VectorStoreService` 为每个文档块调用 Embedding API 生成向量，并将文档内容和向量一起存储到内存中。整个流程完成后，用户会收到更新成功的反馈信息。
+在这个流程中，请求首先到达 `AIRouter`，路由器调用大语言模型分析用户意图，判断这是一个知识库相关的请求，因此将其转发给 `KnowledgeAIHandler`。处理器进一步分析用户输入，识别出这是一个上传操作，并提取出文件路径参数。随后，`PDFProcessor` 读取 PDF 文件内容，将其分割成多个 500 字符左右的文档块。最后，`VectorStoreService` 为每个文档块调用 Embedding API 生成向量，并将文档内容和向量一起存储到 Redis 中。整个流程完成后，用户会收到更新成功的反馈信息。
 
 ### 8.2 场景二：查询知识库
 
@@ -667,6 +779,7 @@ sequenceDiagram
     participant R as AIRouter
     participant K as KnowledgeAIHandler
     participant V as VectorStoreService
+    participant Redis as Redis+RediSearch
     participant API as DashScope API
 
     U->>R: "请假流程是怎样的？"
@@ -678,8 +791,8 @@ sequenceDiagram
     K->>V: searchSimilar("请假流程是怎样的？", 3)
     V->>API: generateEmbedding(query)
     API-->>V: 查询向量
-    V->>V: 计算与所有文档的余弦相似度
-    V->>V: 排序并取TOP-3
+    V->>Redis: FT.SEARCH 执行KNN向量搜索
+    Redis-->>V: 返回匹配的文档
     V-->>K: 返回3个最相关的文档块
     K->>K: 拼接文档块构建上下文
     K->>API: 基于上下文回答问题
@@ -687,7 +800,7 @@ sequenceDiagram
     K-->>U: 以下是咨询结果(基于知识库)：请假流程如下...
 ```
 
-查询流程与上传流程的前半部分类似，都是先通过路由器进行意图分析和处理器选择。不同之处在于，查询操作会将用户问题转换为向量，然后在向量库中搜索与问题最相似的文档块。系统会计算问题向量与每个文档向量的余弦相似度，然后返回相似度最高的 3 个文档块。这些文档块被拼接成上下文，连同用户问题一起发送给大语言模型，由模型基于上下文生成最终答案。
+查询流程与上传流程的前半部分类似，都是先通过路由器进行意图分析和处理器选择。不同之处在于，查询操作会将用户问题转换为向量，然后使用 RediSearch 的 FT.SEARCH 命令执行 KNN（K近邻）向量搜索，返回相似度最高的 3 个文档块。这些文档块被拼接成上下文，连同用户问题一起发送给大语言模型，由模型基于上下文生成最终答案。
 
 ---
 
@@ -695,17 +808,35 @@ sequenceDiagram
 
 知识库功能涉及向量计算、网络请求、数据存储等多个环节，每个环节都有优化的空间。本章节从技术角度分析当前实现中的性能考量，这些内容也是技术面试中常见的考察点。
 
-### 9.1 向量计算优化
+### 9.1 向量格式与转换
 
-余弦相似度是衡量两个向量相似程度的常用指标，其数学公式为两个向量的点积除以它们模长的乘积。在 Java 实现中，为了提高计算效率，采用了单次遍历的方式同时计算点积和两个向量的模长平方，避免了多次遍历数组带来的性能损耗。
+向量数据需要在 Java 应用和 Redis 之间传输，这涉及到数据格式的转换。DashScope Embedding API 返回的是 float 数组，而 RediSearch 要求向量以二进制格式（小端序）存储。Java 实现中通过 `floatArrayToBytes` 方法完成这个转换：
 
-这种实现的时间复杂度是 O(n)，其中 n 是向量的维度。对于 DashScope 使用的 text-embedding-v3 模型，向量维度通常为 1024 或更高。空间复杂度是 O(1)，只使用了几个浮点数变量来存储中间结果。如果需要进一步优化，可以考虑使用 SIMD（单指令多数据）指令进行并行计算，或者预先计算并缓存文档向量的模长，这样在检索时只需要计算查询向量的模长一次，而不是每次比较时都重复计算。
+```java
+private byte[] floatArrayToBytes(float[] floats) {
+    ByteBuffer buffer = ByteBuffer.allocate(floats.length * 4);
+    buffer.order(ByteOrder.LITTLE_ENDIAN);  // 小端序，与 Redis 向量格式兼容
+    for (float f : floats) {
+        buffer.putFloat(f);
+    }
+    return buffer.array();
+}
+```
+
+相似度计算由 RediSearch 在服务端完成，使用配置的 COSINE（余弦相似度）距离度量。这种方式的优势是：
+- **减少网络传输**：不需要将所有文档向量传输到应用端
+- **利用 Redis 优化**：RediSearch 对向量计算有专门的优化
+- **支持索引加速**：可以利用 FLAT 或 HNSW 索引加速检索
 
 ### 9.2 检索效率优化
 
-当前实现采用暴力检索方式，每次查询都会遍历向量库中的所有文档，计算每个文档与查询的相似度。这种方式的时间复杂度是 O(n)，其中 n 是文档数量。对于小规模知识库（几百到几千个文档块），这种方式完全可以满足性能要求，响应时间通常在毫秒级别。
+当前实现使用 RediSearch 的 FT.SEARCH 命令执行 KNN（K近邻）向量搜索。RediSearch 内置了向量索引功能，当前配置使用 FLAT 索引类型，适合中小规模数据。对于小规模知识库（几百到几千个文档块），FLAT 索引完全可以满足性能要求，响应时间通常在毫秒级别。
 
-然而，当知识库规模增长到数万甚至数十万文档时，暴力检索的性能就会成为瓶颈。这时需要引入向量索引技术来加速检索。常见的向量索引算法包括：HNSW（分层可导航小世界图）提供了接近 O(log n) 的查询复杂度，适合大规模高维向量；IVF（倒排文件索引）通过聚类将向量分组，查询时只搜索最相关的几个簇；LSH（局部敏感哈希）通过哈希函数将相似向量映射到同一个桶中，实现近似最近邻搜索。在生产环境中，建议使用 Milvus、Pinecone 等专业向量数据库，它们内置了高效的索引算法和分布式支持。
+当知识库规模增长到数万甚至数十万文档时，可以考虑将索引类型切换为 HNSW（分层可导航小世界图），它提供了接近 O(log n) 的查询复杂度。RediSearch 支持以下索引类型：
+- **FLAT**：暴力检索，适合小规模数据，精度最高
+- **HNSW**：近似最近邻搜索，适合大规模数据，查询更快
+
+如果需要更大规模的向量存储和更复杂的查询需求，可以考虑使用 Milvus、Pinecone 等专业向量数据库，它们提供更丰富的索引算法和分布式支持。
 
 ### 9.3 分块策略的权衡
 
@@ -713,11 +844,16 @@ sequenceDiagram
 
 重叠设计的目的是保证跨块边界的信息不会丢失。如果某段重要内容恰好被切分到两个块的边界处，没有重叠的话这段内容在两个块中都是不完整的。通过设置一定的重叠，可以确保边界处的内容在相邻的块中都有完整的呈现。当然，重叠也会带来存储冗余，需要根据实际情况调整。更高级的分块策略会基于语义边界（如段落、章节标题）进行智能分割，但这需要更复杂的文本分析能力。
 
-### 9.4 内存与存储优化
+### 9.4 Redis 存储优化
 
-当前版本使用 HashMap 在内存中存储向量数据，这种方案的优点是实现简单、访问速度快，缺点是数据不能持久化、无法支持分布式部署。以向量维度 1024 为例，每个向量需要占用 4KB 的内存（1024 个 float 类型），加上文档内容和元数据，每个文档块大约需要 5-6KB。一千个文档块需要约 5-6MB 内存，这个规模对于单机应用来说完全可以接受。
+当前版本使用 Redis + RediSearch 存储向量数据，这种方案的优点是数据可持久化、支持分布式部署、检索效率高。向量数据以二进制格式存储在 Redis Hash 的 `content_vector` 字段中，使用小端序（Little Endian）编码，与 RediSearch 的向量格式兼容。
 
-如果需要支持更大规模的知识库或者要求数据持久化，可以考虑以下优化方向：使用向量压缩技术（如 Product Quantization）减少存储空间；将文档内容存储在数据库中，内存只保留向量数据；使用 Redis 的向量搜索功能或专业向量数据库实现持久化存储和分布式扩展。
+以向量维度 1024 为例，每个向量需要占用 4KB 的存储空间（1024 × 4 字节），加上文档内容和元数据，每个文档块大约需要 5-10KB。一千个文档块需要约 5-10MB 存储空间。Redis 的内存效率较高，同时支持 RDB 和 AOF 持久化，确保数据安全。
+
+进一步优化方向：
+- **向量压缩**：使用 Product Quantization 等技术减少向量存储空间
+- **分片存储**：对于大规模数据，可以使用 Redis Cluster 进行水平扩展
+- **内容外置**：将大文本内容存储到 MongoDB 等数据库，Redis 只保留向量和元数据
 
 ### 9.5 API 调用优化
 
@@ -733,7 +869,11 @@ sequenceDiagram
 
 ### 10.1 存储层升级
 
-当前的内存存储方案虽然简单高效，但在生产环境中存在明显的局限性。首要的优化是实现数据持久化，可以考虑将向量数据存储到 Redis（使用 Redis Stack 的向量搜索功能）或者专业的向量数据库如 Milvus、Pinecone。这样不仅解决了服务重启数据丢失的问题，还能支持更大规模的数据存储和更高效的检索。如果系统需要支持多实例部署和水平扩展，分布式向量数据库是必然的选择。
+当前使用 Redis + RediSearch 的存储方案已经实现了数据持久化和高效检索。后续可以考虑的升级方向包括：
+
+- **索引类型升级**：当数据规模增长时，可以将 FLAT 索引升级为 HNSW 索引，提高大规模数据下的检索效率
+- **Redis Cluster**：如果需要支持更大规模的数据或更高的可用性，可以部署 Redis Cluster 实现水平扩展
+- **专业向量数据库**：对于超大规模场景（百万级以上文档），可以考虑迁移到 Milvus、Pinecone 等专业向量数据库，它们提供更丰富的索引算法和更强的分布式支持
 
 ### 10.2 检索能力增强
 
@@ -741,7 +881,12 @@ sequenceDiagram
 
 ### 10.3 文档处理增强
 
-当前系统只支持 PDF 格式的文档，而企业中常见的文档格式还包括 Word、Excel、PowerPoint、TXT 等。扩展对这些格式的支持可以显著提升知识库的实用性。在分块策略上，可以从简单的固定大小滑动窗口升级为基于语义边界的智能分块，例如按段落、章节或主题进行分割，这样可以保证每个块的语义完整性。另外，实现文档版本管理功能可以让用户更新文档时自动替换旧版本的内容，避免知识库中存在过时或冗余的信息。
+当前系统只支持 PDF 格式的文档，而企业中常见的文档格式还包括 Word、Excel、PowerPoint、TXT 等。扩展对这些格式的支持可以显著提升知识库的实用性。在分块策略上，可以从简单的固定大小滑动窗口升级为基于语义边界的智能分块，例如按段落、章节或主题进行分割，这样可以保证每个块的语义完整性。
+
+当前已实现的覆盖更新机制（相同来源路径的文档会自动覆盖旧版本）解决了文档版本管理的基本需求。后续可以进一步增强：
+- **原始文件名识别**：根据原始文件名（而非存储路径）识别同一文档，实现更智能的版本管理
+- **版本历史**：保留文档的历史版本，支持回滚
+- **增量更新**：只更新文档中变化的部分，减少处理时间
 
 ### 10.4 用户体验提升
 

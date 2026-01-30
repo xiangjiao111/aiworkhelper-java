@@ -4,10 +4,9 @@
  */
 package com.aiwork.helper.service.impl;
 
-import com.aiwork.helper.ai.router.AIRouter;
+import com.aiwork.helper.ai.agent.AgentService;
 import com.aiwork.helper.dto.websocket.ChatMessage;
 import com.aiwork.helper.entity.ChatLog;
-import com.aiwork.helper.entity.enums.ChatType;
 import com.aiwork.helper.repository.ChatLogRepository;
 import com.aiwork.helper.service.ChatService;
 import lombok.RequiredArgsConstructor;
@@ -24,7 +23,7 @@ import java.util.stream.Collectors;
  * author:  公众号：IT杨秀才
  * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * 聊天服务实现
- * 对应Go版本: internal/logic/chat.go
+ * 使用AgentService处理AI聊天请求（基于Spring AI Function Calling）
  */
 @Slf4j
 @Service
@@ -32,7 +31,7 @@ import java.util.stream.Collectors;
 public class ChatServiceImpl implements ChatService {
 
     private final ChatLogRepository chatLogRepository;
-    private final AIRouter aiRouter;
+    private final AgentService agentService;
 
     @Override
     public void savePrivateChat(ChatMessage message) {
@@ -48,27 +47,28 @@ public class ChatServiceImpl implements ChatService {
     }
 
     @Override
-    public String handleAIChat(String userId, String content, String conversationId) {
-        log.info("处理AI聊天: userId={}, content={}, conversationId={}",
-                userId, content, conversationId);
+    public String handleAIChat(String userId, String content, String relationId, Long startTime, Long endTime) {
+        log.info("处理AI聊天: userId={}, content={}, relationId={}, startTime={}, endTime={}",
+                userId, content, relationId, startTime, endTime);
 
         try {
-            // 使用智能路由器处理用户请求
-            // Router会:
-            // 1. 使用LLM分析用户输入并选择合适的Handler
-            // 2. 调用选中的Handler处理请求(todo/approval/default等)
-            // 3. Handler内部会调用相应的Service或Tools
-            // 4. 返回处理结果
-            String aiResponse = aiRouter.route(userId, content, conversationId);
+            // 使用AgentService处理AI聊天 (Spring AI Function Calling)
+            // Agent工作流程:
+            // 1. 分析用户输入意图
+            // 2. 自动选择合适的Tool调用
+            // 3. 执行Tool并获取结果
+            // 4. 继续推理，可能调用更多Tool
+            // 5. 生成最终回复
+            String aiResponse = agentService.chat(userId, content, relationId, startTime, endTime);
 
-            log.info("AI响应成功: conversationId={}, responseLength={}",
-                    conversationId, aiResponse.length());
+            log.info("AI响应成功: relationId={}, responseLength={}",
+                    relationId, aiResponse != null ? aiResponse.length() : 0);
 
             return aiResponse;
 
         } catch (Exception e) {
-            log.error("AI聊天处理失败: userId={}, conversationId={}",
-                    userId, conversationId, e);
+            log.error("AI聊天处理失败: userId={}, relationId={}",
+                    userId, relationId, e);
             return "抱歉，AI服务暂时不可用，请稍后再试。";
         }
     }
@@ -97,7 +97,6 @@ public class ChatServiceImpl implements ChatService {
 
     /**
      * 保存聊天消息到数据库
-     * 对应Go: chatlog方法
      */
     private void saveChatLog(ChatMessage message) {
         long currentTime = System.currentTimeMillis() / 1000;
