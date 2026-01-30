@@ -21,13 +21,16 @@ import java.time.format.DateTimeFormatter;
  * 后端，AI知识进阶，后端面试场景题大全：https://golangstar.cn/
  * Agent核心服务
  * 使用Spring AI的ChatClient + Function Calling实现Agent循环机制
+ * 集成SummaryBufferChatMemory实现会话摘要缓冲记忆
  *
  * 工作流程:
  * 1. 用户输入 -> ChatClient接收
- * 2. LLM分析用户意图，决定调用哪些Tool
- * 3. Tool执行并返回结果
- * 4. LLM继续推理，可能调用更多Tool
- * 5. 生成最终答案返回用户
+ * 2. MessageChatMemoryAdvisor自动加载历史对话（包含摘要）
+ * 3. LLM分析用户意图，决定调用哪些Tool
+ * 4. Tool执行并返回结果
+ * 5. LLM继续推理，可能调用更多Tool
+ * 6. 生成最终答案返回用户
+ * 7. 对话自动保存到Memory，Token超限时生成摘要
  */
 @Slf4j
 @Service
@@ -39,7 +42,7 @@ public class AgentService {
     /**
      * Agent对话入口
      *
-     * @param userId 用户ID
+     * @param userId 用户ID（同时作为会话ID，每个用户有独立的对话记忆）
      * @param userInput 用户输入
      * @param relationId 关联ID（群聊ID等）
      * @param startTime 开始时间
@@ -60,15 +63,22 @@ public class AgentService {
             // 构建系统提示词
             String systemPrompt = buildSystemPrompt();
 
-            // 使用ChatClient进行对话，自动处理Tool调用
+            // 使用ChatClient进行对话
+            // 通过advisors参数传递conversationId，使用userId作为会话标识
+            // 这样每个用户有独立的对话记忆，MessageChatMemoryAdvisor会自动：
+            // 1. 加载该用户之前的对话历史（包含摘要）
+            // 2. 将新对话保存到Memory
+            // 3. Token超限时自动生成摘要
             String response = chatClient.prompt()
                     .system(systemPrompt)
                     .user(userInput)
+                    .advisors(advisorSpec -> advisorSpec
+                            .param("chat_memory_conversation_id", userId))
                     .call()
                     .content();
 
-            log.info("Agent响应成功: relationId={}, responseLength={}",
-                    relationId, response != null ? response.length() : 0);
+            log.info("Agent响应成功: userId={}, responseLength={}",
+                    userId, response != null ? response.length() : 0);
 
             return response;
 
